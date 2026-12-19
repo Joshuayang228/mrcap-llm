@@ -174,6 +174,22 @@ interface SingleAttemptResult {
   stopReason?: string
 }
 
+const streamOptionsDenyCache = new Set<string>()
+
+function streamOptionsCacheKey(config: Pick<LLMConfig, 'baseUrl' | 'model'>): string {
+  return `${config.baseUrl.trim().replace(/\/+$/, '').toLowerCase()}::${config.model.trim().toLowerCase()}`
+}
+
+export function clearStreamOptionsDenyCache(): void {
+  streamOptionsDenyCache.clear()
+}
+
+function isStreamOptionsUnsupportedError(status: number, errorBody: string): boolean {
+  if (status !== 400 && status !== 422) return false
+  const lower = errorBody.toLowerCase()
+  return lower.includes('stream_options') || lower.includes('include_usage')
+}
+
 async function* streamOpenAIOnce(
   options: StreamChatOptions,
   fetchImpl: typeof fetch,
@@ -181,16 +197,18 @@ async function* streamOpenAIOnce(
   const { config, messages, tools, responseFormat, signal } = options
   const connectTimeoutMs = config.connectTimeoutMs ?? STREAM_CONNECT_TIMEOUT_MS
   const idleTimeoutMs = config.idleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS
-  const stripImages = isVisionDenied(config) || !hasImages(messages)
+  let stripImages = isVisionDenied(config) || !hasImages(messages)
+  let includeStreamOptions = !streamOptionsDenyCache.has(streamOptionsCacheKey(config))
 
-  const doFetch = (strip: boolean) => {
+  const doFetch = () => {
     const req = buildOpenAIRequest({
       config,
       messages,
       tools,
       responseFormat,
-      stripImages: strip,
+      stripImages,
       stream: true,
+      includeStreamOptions,
     })
     return fetchWithConnectTimeout(
       fetchImpl,
@@ -201,17 +219,24 @@ async function* streamOpenAIOnce(
     )
   }
 
-  let response = await doFetch(stripImages)
+  let response = await doFetch()
 
-  // Vision 乐观降级：带图首次失败且明确为视觉错误时，自动去图重试一次并记住该模型
-  if (!response.ok && !stripImages && hasImages(messages)) {
+  // 兼容降级循环：分别最多降级一次 stream_options 与一次 Vision，避免老中转站或纯文本模型 400 直接失败
+  for (let downgrade = 0; downgrade < 2 && !response.ok; downgrade += 1) {
     const errorBody = await response.text()
-    if (isVisionRelatedError(errorBody)) {
-      markVisionDenied(config)
-      response = await doFetch(true)
-    } else {
-      throw createHttpLLMError('OpenAI', response.status, errorBody, parseRetryAfterMs(response))
+    if (includeStreamOptions && isStreamOptionsUnsupportedError(response.status, errorBody)) {
+      streamOptionsDenyCache.add(streamOptionsCacheKey(config))
+      includeStreamOptions = false
+      response = await doFetch()
+      continue
     }
+    if (!stripImages && hasImages(messages) && isVisionRelatedError(errorBody)) {
+      markVisionDenied(config)
+      stripImages = true
+      response = await doFetch()
+      continue
+    }
+    throw createHttpLLMError('OpenAI', response.status, errorBody, parseRetryAfterMs(response))
   }
 
   if (!response.ok) {
@@ -521,6 +546,11 @@ async function* streamAnthropicOnce(
               completionTokens: u.output_tokens > 0 ? u.output_tokens : (prev?.completionTokens ?? 0),
             }
           }
+        }
+
+        if (eventType === 'message_stop') {
+          stopReason ??= toolCallsAcc.size ? 'tool_calls' : 'stop'
+          break stream
         }
       }
       if (done) break stream

@@ -8,6 +8,7 @@ import {
   chatComplete,
   chatJson,
   classifyLLMError,
+  clearStreamOptionsDenyCache,
   clearVisionDenyCache,
   detectPresetIdFromBaseUrl,
   detectProvider,
@@ -50,6 +51,7 @@ function makeJsonResponse(body: unknown, status = 200, headers?: Record<string, 
 
 beforeEach(() => {
   clearVisionDenyCache()
+  clearStreamOptionsDenyCache()
 })
 
 describe('Provider 预设、路径拼接与安全鉴权', () => {
@@ -511,5 +513,45 @@ describe('响应完整性与上报隔离', () => {
   it('截取嵌套首项并忽略字符串中的结束符', () => {
     const first = JSON.stringify([{ text: '"}]' }])
     expect(extractJsonString('结果 ' + first + ' []')).toBe(first)
+  })
+})
+
+
+describe('协议兼容与流结束提前释放', () => {
+  it('兼容端拒绝 stream_options 时自动降级去参数并记住缓存', async () => {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('Unrecognized request argument supplied: stream_options', { status: 400 }))
+      .mockResolvedValueOnce(makeSseResponse(['data: {"choices":[{"delta":{"content":"降级成功"}}]}\n', 'data: [DONE]\n']))
+      .mockResolvedValueOnce(makeSseResponse(['data: {"choices":[{"delta":{"content":"二次直连"}}]}\n', 'data: [DONE]\n']))
+
+    const cfg = { baseUrl: 'https://legacy-proxy.example/v1', apiKey: 'test', model: 'legacy-model' }
+    await expect(chatComplete({ config: cfg, messages: [{ role: 'user', content: '1' }], retry: false, fetchImpl })).resolves.toBe('降级成功')
+    await expect(chatComplete({ config: cfg, messages: [{ role: 'user', content: '2' }], retry: false, fetchImpl })).resolves.toBe('二次直连')
+
+    expect(fetchImpl).toHaveBeenCalledTimes(3)
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body)).stream_options).toEqual({ include_usage: true })
+    expect(JSON.parse(String(fetchImpl.mock.calls[1][1]?.body)).stream_options).toBeUndefined()
+    expect(JSON.parse(String(fetchImpl.mock.calls[2][1]?.body)).stream_options).toBeUndefined()
+  })
+
+  it('Anthropic 收到 message_stop 后立即结束并释放长连接', async () => {
+    const cancel = vi.fn()
+    const fetchImpl = async () => new Response(new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode(
+          'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"完成"}}\n'
+          + 'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}\n'
+          + 'data: {"type":"message_stop"}\n',
+        ))
+      },
+      cancel,
+    }))
+    await expect(chatComplete({
+      config: { baseUrl: 'https://api.anthropic.com', apiKey: 'test', model: 'claude-sonnet-4' },
+      messages: [{ role: 'user', content: 'hi' }],
+      fetchImpl,
+      timeoutMs: 1000,
+    })).resolves.toBe('完成')
+    expect(cancel).toHaveBeenCalledOnce()
   })
 })

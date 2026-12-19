@@ -166,13 +166,15 @@ export function buildOpenAIRequest(input: {
   responseFormat?: ResponseFormat
   stripImages?: boolean
   stream?: boolean
+  /** 默认 true；遇到不兼容 stream_options 的中转站时降级为 false */
+  includeStreamOptions?: boolean
 }): BuiltProviderRequest {
-  const { config, messages, tools, responseFormat, stream = true } = input
+  const { config, messages, tools, responseFormat, stream = true, includeStreamOptions = true } = input
   const body: Record<string, unknown> = {
     model: config.model,
     messages: buildOpenAICompatibleMessages(messages, { stripImages: input.stripImages }),
     stream,
-    ...(stream ? { stream_options: { include_usage: true } } : {}),
+    ...(stream && includeStreamOptions ? { stream_options: { include_usage: true } } : {}),
   }
   if (config.temperature !== undefined) body.temperature = config.temperature
   if (config.topP !== undefined) body.top_p = config.topP

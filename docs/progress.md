@@ -13,6 +13,10 @@
 
 ## 流水记录
 
+### 2026-12-20
+
+- **【完成】** 发布 `v0.1.2`：新增 OpenAI 兼容端点拒绝 `stream_options` 时的自动降级与进程内缓存，补齐 Anthropic `message_stop` 提前结束释放长连接，全量 27/27 单测与离线 tarball 消费验收通过。
+
 ### 2026-12-19
 
 - **【完成】** 发布 `v0.1.0`（`880252f`）并推送至 `https://github.com/Joshuayang228/mrcap-llm`；`typecheck` + 19/19 单测 + `tsup` 双入口构建 + 离线 tarball 消费端验证 + 远端 Git Tag 安装复验通过。

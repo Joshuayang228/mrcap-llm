@@ -635,12 +635,12 @@ function buildToolResultMessages(results) {
   }));
 }
 function buildOpenAIRequest(input) {
-  const { config, messages, tools, responseFormat, stream = true } = input;
+  const { config, messages, tools, responseFormat, stream = true, includeStreamOptions = true } = input;
   const body = {
     model: config.model,
     messages: buildOpenAICompatibleMessages(messages, { stripImages: input.stripImages }),
     stream,
-    ...stream ? { stream_options: { include_usage: true } } : {}
+    ...stream && includeStreamOptions ? { stream_options: { include_usage: true } } : {}
   };
   if (config.temperature !== void 0) body.temperature = config.temperature;
   if (config.topP !== void 0) body.top_p = config.topP;
@@ -1038,19 +1038,33 @@ async function readChunkWithIdleTimeout(reader, userSignal, idleTimeoutMs = STRE
     if (userSignal && onAbort) userSignal.removeEventListener("abort", onAbort);
   }
 }
+var streamOptionsDenyCache = /* @__PURE__ */ new Set();
+function streamOptionsCacheKey(config) {
+  return `${config.baseUrl.trim().replace(/\/+$/, "").toLowerCase()}::${config.model.trim().toLowerCase()}`;
+}
+function clearStreamOptionsDenyCache() {
+  streamOptionsDenyCache.clear();
+}
+function isStreamOptionsUnsupportedError(status, errorBody) {
+  if (status !== 400 && status !== 422) return false;
+  const lower = errorBody.toLowerCase();
+  return lower.includes("stream_options") || lower.includes("include_usage");
+}
 async function* streamOpenAIOnce(options, fetchImpl) {
   const { config, messages, tools, responseFormat, signal } = options;
   const connectTimeoutMs = config.connectTimeoutMs ?? STREAM_CONNECT_TIMEOUT_MS;
   const idleTimeoutMs = config.idleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS;
-  const stripImages = isVisionDenied(config) || !hasImages(messages);
-  const doFetch = (strip) => {
+  let stripImages = isVisionDenied(config) || !hasImages(messages);
+  let includeStreamOptions = !streamOptionsDenyCache.has(streamOptionsCacheKey(config));
+  const doFetch = () => {
     const req = buildOpenAIRequest({
       config,
       messages,
       tools,
       responseFormat,
-      stripImages: strip,
-      stream: true
+      stripImages,
+      stream: true,
+      includeStreamOptions
     });
     return fetchWithConnectTimeout(
       fetchImpl,
@@ -1060,15 +1074,22 @@ async function* streamOpenAIOnce(options, fetchImpl) {
       connectTimeoutMs
     );
   };
-  let response = await doFetch(stripImages);
-  if (!response.ok && !stripImages && hasImages(messages)) {
+  let response = await doFetch();
+  for (let downgrade = 0; downgrade < 2 && !response.ok; downgrade += 1) {
     const errorBody = await response.text();
-    if (isVisionRelatedError(errorBody)) {
-      markVisionDenied(config);
-      response = await doFetch(true);
-    } else {
-      throw createHttpLLMError("OpenAI", response.status, errorBody, parseRetryAfterMs(response));
+    if (includeStreamOptions && isStreamOptionsUnsupportedError(response.status, errorBody)) {
+      streamOptionsDenyCache.add(streamOptionsCacheKey(config));
+      includeStreamOptions = false;
+      response = await doFetch();
+      continue;
     }
+    if (!stripImages && hasImages(messages) && isVisionRelatedError(errorBody)) {
+      markVisionDenied(config);
+      stripImages = true;
+      response = await doFetch();
+      continue;
+    }
+    throw createHttpLLMError("OpenAI", response.status, errorBody, parseRetryAfterMs(response));
   }
   if (!response.ok) {
     const errorBody = await response.text();
@@ -1336,6 +1357,10 @@ async function* streamAnthropicOnce(options, fetchImpl) {
               completionTokens: u.output_tokens > 0 ? u.output_tokens : prev?.completionTokens ?? 0
             };
           }
+        }
+        if (eventType === "message_stop") {
+          stopReason ??= toolCallsAcc.size ? "tool_calls" : "stop";
+          break stream;
         }
       }
       if (done) break stream;
@@ -2042,6 +2067,7 @@ export {
   chatComplete,
   chatJson,
   classifyLLMError,
+  clearStreamOptionsDenyCache,
   clearVisionDenyCache,
   createHttpLLMError,
   detectPresetIdFromBaseUrl,
