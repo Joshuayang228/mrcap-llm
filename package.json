@@ -1,0 +1,57 @@
+{
+  "name": "mrcap-llm",
+  "version": "0.1.0",
+  "description": "瓶盖先生个人 App 工厂的零依赖多协议 LLM 接入中台（OpenAI / Anthropic / Gemini 统一流式、JSON 强校验、Failover、Thinking、Vision 降级、连接测试、模型发现与 AST 门禁）",
+  "license": "MIT",
+  "author": "Joshuayang228",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Joshuayang228/mrcap-llm.git"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./gate": {
+      "types": "./dist/gate.d.ts",
+      "import": "./dist/gate.js"
+    },
+    "./skills/mrcap-llm.md": "./skills/mrcap-llm.md"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:consumer": "node tests/consumer/verify.mjs",
+    "verify": "npm run typecheck && npm run test && npm run build && npm run test:consumer"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "peerDependencies": {
+    "typescript": ">=5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "typescript": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsup": "^8.5.1",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  }
+}
