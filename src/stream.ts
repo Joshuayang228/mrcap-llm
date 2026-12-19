@@ -233,7 +233,7 @@ async function* streamOpenAIOnce(
   let stopReason: string | undefined
 
   try {
-    while (true) {
+    stream: while (true) {
       const { done, value } = await readChunkWithIdleTimeout(reader, signal, idleTimeoutMs)
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true })
       const lines = buffer.split('\n')
@@ -243,14 +243,13 @@ async function* streamOpenAIOnce(
         const trimmed = line.trim()
         if (!trimmed || !trimmed.startsWith('data:')) continue
         const data = trimmed.slice(5).trimStart()
-        if (data === '[DONE]') continue
-
-        let parsed: Record<string, unknown>
-        try {
-          parsed = JSON.parse(data)
-        } catch {
-          continue
+        if (data === '[DONE]') {
+          stopReason ??= toolCallsAcc.size ? 'tool_calls' : 'stop'
+          break stream
         }
+
+        if (!data) continue
+        const parsed = parseFrame(data)
 
         const u = parsed.usage as Record<string, unknown> | undefined
         if (u) {
@@ -325,8 +324,10 @@ async function* streamOpenAIOnce(
           }
         }
       }
-      if (done) break
+      if (done) break stream
     }
+    // TCP 断开可能只留下半句；允许携带结束原因的兼容服务在 usage 后直接 EOF。
+    if (!stopReason) throw new LLMError({ message: '模型响应流提前结束', code: 'network', retryable: true })
   } finally {
     await reader.cancel().catch(() => {})
     reader.releaseLock()
@@ -337,7 +338,7 @@ async function* streamOpenAIOnce(
   const toolCalls: ToolCall[] = Array.from(toolCallsAcc.entries())
     .sort(([a], [b]) => a - b)
     .map(([, tc]) => ({ id: tc.id, name: tc.name, arguments: tc.arguments || '{}' }))
-  stopReason ??= toolCalls.length > 0 ? 'tool_calls' : contentAcc ? 'stop' : 'unknown'
+
 
   return {
     content: contentAcc || null,
@@ -394,7 +395,7 @@ async function* streamAnthropicOnce(
   let stopReason: string | undefined
 
   try {
-    while (true) {
+    stream: while (true) {
       const { done, value } = await readChunkWithIdleTimeout(reader, signal, idleTimeoutMs)
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true })
       const lines = buffer.split('\n')
@@ -405,15 +406,15 @@ async function* streamAnthropicOnce(
         if (!trimmed || !trimmed.startsWith('data:')) continue
         const data = trimmed.slice(5).trimStart()
 
-        let parsed: Record<string, unknown>
-        try {
-          parsed = JSON.parse(data)
-        } catch {
-          continue
-        }
+        if (!data) continue
+        const parsed = parseFrame(data, true)
 
         const eventType = parsed.type as string
 
+        if (eventType === 'message_stop') {
+          stopReason ??= toolCallsAcc.size ? 'tool_calls' : 'stop'
+          break stream
+        }
         if (eventType === 'error') {
           const errObj = parsed.error as Record<string, unknown> | undefined
           const errType = typeof errObj?.type === 'string' ? errObj.type : 'api_error'
@@ -522,8 +523,10 @@ async function* streamAnthropicOnce(
           }
         }
       }
-      if (done) break
+      if (done) break stream
     }
+    // TCP 断开可能只留下半句；允许携带结束原因的兼容服务在 usage 后直接 EOF。
+    if (!stopReason) throw new LLMError({ message: '模型响应流提前结束', code: 'network', retryable: true })
   } finally {
     await reader.cancel().catch(() => {})
     reader.releaseLock()
@@ -536,7 +539,7 @@ async function* streamAnthropicOnce(
     name: tc.name,
     arguments: tc.arguments || '{}',
   }))
-  stopReason ??= toolCalls.length > 0 ? 'tool_calls' : contentAcc ? 'stop' : 'unknown'
+
 
   const thinkingBlocks = Array.from(thinkingBlocksAcc.entries())
     .sort(([a], [b]) => a - b)
@@ -597,7 +600,7 @@ async function* streamGeminiOnce(
   let stopReason: string | undefined
 
   try {
-    while (true) {
+    stream: while (true) {
       const { done, value } = await readChunkWithIdleTimeout(reader, signal, idleTimeoutMs)
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true })
       const lines = buffer.split('\n')
@@ -608,12 +611,8 @@ async function* streamGeminiOnce(
         if (!trimmed || !trimmed.startsWith('data:')) continue
         const data = trimmed.slice(5).trimStart()
 
-        let parsed: Record<string, unknown>
-        try {
-          parsed = JSON.parse(data)
-        } catch {
-          continue
-        }
+        if (!data) continue
+        const parsed = parseFrame(data)
 
         const candidates = parsed.candidates as Array<Record<string, unknown>> | undefined
         if (candidates && candidates.length > 0) {
@@ -656,8 +655,10 @@ async function* streamGeminiOnce(
           }
         }
       }
-      if (done) break
+      if (done) break stream
     }
+    // TCP 断开可能只留下半句；允许携带结束原因的兼容服务在 usage 后直接 EOF。
+    if (!stopReason) throw new LLMError({ message: '模型响应流提前结束', code: 'network', retryable: true })
   } finally {
     await reader.cancel().catch(() => {})
     reader.releaseLock()
@@ -670,7 +671,7 @@ async function* streamGeminiOnce(
     name: tc.name,
     arguments: tc.arguments || '{}',
   }))
-  stopReason ??= toolCalls.length > 0 ? 'tool_calls' : contentAcc ? 'stop' : 'unknown'
+
 
   return {
     content: contentAcc || null,
@@ -694,6 +695,23 @@ function resolveRetryPolicy(policy?: LLMRetryPolicy | false): {
   }
 }
 
+function parseFrame(data: string, anthropic = false): Record<string, unknown> {
+  let frame: unknown
+  try {
+    frame = JSON.parse(data)
+  } catch {
+    throw new LLMError({ message: '模型响应事件格式错误', code: 'invalid_json', retryable: false })
+  }
+  if (!frame || typeof frame !== 'object' || Array.isArray(frame)) {
+    throw new LLMError({ message: '模型响应事件结构错误', code: 'invalid_json', retryable: false })
+  }
+  const parsed = frame as Record<string, unknown>
+  if ((parsed.error || parsed.type === 'error') && !(anthropic && parsed.type === 'error')) {
+    throw new LLMError({ message: '模型服务返回流内错误', code: 'server', retryable: true })
+  }
+  return parsed
+}
+
 /**
  * 统一三协议流式调用入口。
  * 内置单模型指数退避重试（遵守 retry-after）、顺序 Failover、Vision 去图降级、413 阻止误降级与脱敏用量回调。
@@ -701,6 +719,21 @@ function resolveRetryPolicy(policy?: LLMRetryPolicy | false): {
 export async function* streamChat(
   options: StreamChatOptions,
 ): AsyncGenerator<LLMStreamEvent, StreamChatResult> {
+  return yield* runChat(options, false)
+}
+
+async function* runChat(
+  options: StreamChatOptions,
+  requireText: boolean,
+): AsyncGenerator<LLMStreamEvent, StreamChatResult> {
+  // 统计回调是旁路观察者，不能因为上报失败再次请求模型或覆盖原始错误。
+  const report = (event: Parameters<NonNullable<StreamChatOptions['onUsage']>>[0]) => {
+    try {
+      void Promise.resolve(options.onUsage?.(event)).catch(() => {})
+    } catch {
+      // 同步上报失败同样隔离。
+    }
+  }
   const fetchImpl = options.fetchImpl ?? fetch
   const retryPolicy = resolveRetryPolicy(options.retry)
   const fallbacks = options.config.fallbackModels ?? []
@@ -785,7 +818,10 @@ export async function* streamChat(
       lastAttemptedConfig = candidate
       try {
         const result = yield* runSingleConfigWithRetry(candidate)
-        options.onUsage?.({
+        if (!result.content?.trim() && (requireText || !result.toolCalls?.length)) {
+          throw new LLMError({ message: '模型返回内容为空', code: 'empty_response', retryable: false })
+        }
+        report({
           caller: options.caller,
           provider: result.provider,
           model: result.model,
@@ -815,7 +851,7 @@ export async function* streamChat(
     throw new LLMError({ message: '所有模型均调用失败', code: 'unknown', retryable: false })
   } catch (err) {
     const classified = classifyLLMError(err)
-    options.onUsage?.({
+    report({
       caller: options.caller,
       provider: detectProvider(lastAttemptedConfig),
       model: lastAttemptedConfig.model,
@@ -850,11 +886,11 @@ export async function chatComplete(options: ChatCompleteOptions): Promise<string
     ...(maxTokens !== undefined ? { maxTokens } : {}),
   }
 
-  const gen = streamChat({
+  const gen = runChat({
     ...rest,
     config: mergedConfig,
     signal: combinedSignal,
-  })
+  }, true)
 
   let result: StreamChatResult
   while (true) {
@@ -865,13 +901,5 @@ export async function chatComplete(options: ChatCompleteOptions): Promise<string
     }
   }
 
-  const text = result.content?.trim()
-  if (!text) {
-    throw new LLMError({
-      message: '模型返回内容为空',
-      code: 'empty_response',
-      retryable: false,
-    })
-  }
-  return text
+  return result.content?.trim() ?? ''
 }

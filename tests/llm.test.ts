@@ -472,3 +472,44 @@ describe('连接测试与三协议模型列表发现', () => {
     expect(classifyLLMError(new LLMError({ message: 'x', status: 429 })).code).toBe('rate_limit')
   })
 })
+
+describe('响应完整性与上报隔离', () => {
+  const base = {
+    config: { baseUrl: 'https://api.openai.com/v1', apiKey: 'test', model: 'gpt-4o-mini' },
+    messages: [{ role: 'user' as const, content: 'hi' }],
+  }
+  const partial = 'data: {"choices":[{"delta":{"content":"hi"}}]}\n'
+
+  it('收到 DONE 立即取消长连接，观察者异常不改变结果', async () => {
+    const cancel = vi.fn()
+    const onUsage = vi.fn(() => { throw new Error('observer') })
+    const fetchImpl = async () => new Response(new ReadableStream({
+      start(c) { c.enqueue(new TextEncoder().encode(partial + 'data: [DONE]\n\n')) },
+      cancel,
+    }))
+    await expect(chatComplete({ ...base, fetchImpl, onUsage, timeoutMs: 1000 })).resolves.toBe('hi')
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(onUsage).toHaveBeenCalledOnce()
+  })
+
+  it.each([['', 'network'], ['data: {"error":{}}\n', 'server'], ['data: {bad}\n', 'invalid_json']])(
+    '已有部分输出后拒绝异常帧 %s 且不重放', async (tail, code) => {
+      const fetchImpl = vi.fn(async () => makeSseResponse([partial, tail]))
+      await expect(chatComplete({ ...base, fetchImpl })).rejects.toMatchObject({ code })
+      expect(fetchImpl).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('空内容只上报一次失败', async () => {
+    const onUsage = vi.fn(async () => { throw new Error('observer') })
+    const fetchImpl = async () => makeSseResponse(['data: [DONE]\n'])
+    await expect(chatComplete({ ...base, fetchImpl, onUsage })).rejects.toMatchObject({ code: 'empty_response' })
+    expect(onUsage).toHaveBeenCalledOnce()
+    expect(onUsage).toHaveBeenCalledWith(expect.objectContaining({ ok: false }))
+  })
+
+  it('截取嵌套首项并忽略字符串中的结束符', () => {
+    const first = JSON.stringify([{ text: '"}]' }])
+    expect(extractJsonString('结果 ' + first + ' []')).toBe(first)
+  })
+})

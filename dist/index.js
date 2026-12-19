@@ -1086,7 +1086,7 @@ async function* streamOpenAIOnce(options, fetchImpl) {
   let usage = null;
   let stopReason;
   try {
-    while (true) {
+    stream: while (true) {
       const { done, value } = await readChunkWithIdleTimeout(reader, signal, idleTimeoutMs);
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
       const lines = buffer.split("\n");
@@ -1095,13 +1095,12 @@ async function* streamOpenAIOnce(options, fetchImpl) {
         const trimmed = line.trim();
         if (!trimmed || !trimmed.startsWith("data:")) continue;
         const data = trimmed.slice(5).trimStart();
-        if (data === "[DONE]") continue;
-        let parsed;
-        try {
-          parsed = JSON.parse(data);
-        } catch {
-          continue;
+        if (data === "[DONE]") {
+          stopReason ??= toolCallsAcc.size ? "tool_calls" : "stop";
+          break stream;
         }
+        if (!data) continue;
+        const parsed = parseFrame(data);
         const u = parsed.usage;
         if (u) {
           const prev = usage;
@@ -1168,8 +1167,9 @@ async function* streamOpenAIOnce(options, fetchImpl) {
           }
         }
       }
-      if (done) break;
+      if (done) break stream;
     }
+    if (!stopReason) throw new LLMError({ message: "\u6A21\u578B\u54CD\u5E94\u6D41\u63D0\u524D\u7ED3\u675F", code: "network", retryable: true });
   } finally {
     await reader.cancel().catch(() => {
     });
@@ -1177,7 +1177,6 @@ async function* streamOpenAIOnce(options, fetchImpl) {
   }
   if (usage) yield { type: "usage", usage };
   const toolCalls = Array.from(toolCallsAcc.entries()).sort(([a], [b]) => a - b).map(([, tc]) => ({ id: tc.id, name: tc.name, arguments: tc.arguments || "{}" }));
-  stopReason ??= toolCalls.length > 0 ? "tool_calls" : contentAcc ? "stop" : "unknown";
   return {
     content: contentAcc || null,
     toolCalls,
@@ -1223,7 +1222,7 @@ async function* streamAnthropicOnce(options, fetchImpl) {
   let usage = null;
   let stopReason;
   try {
-    while (true) {
+    stream: while (true) {
       const { done, value } = await readChunkWithIdleTimeout(reader, signal, idleTimeoutMs);
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
       const lines = buffer.split("\n");
@@ -1232,13 +1231,13 @@ async function* streamAnthropicOnce(options, fetchImpl) {
         const trimmed = line.trim();
         if (!trimmed || !trimmed.startsWith("data:")) continue;
         const data = trimmed.slice(5).trimStart();
-        let parsed;
-        try {
-          parsed = JSON.parse(data);
-        } catch {
-          continue;
-        }
+        if (!data) continue;
+        const parsed = parseFrame(data, true);
         const eventType = parsed.type;
+        if (eventType === "message_stop") {
+          stopReason ??= toolCallsAcc.size ? "tool_calls" : "stop";
+          break stream;
+        }
         if (eventType === "error") {
           const errObj = parsed.error;
           const errType = typeof errObj?.type === "string" ? errObj.type : "api_error";
@@ -1339,8 +1338,9 @@ async function* streamAnthropicOnce(options, fetchImpl) {
           }
         }
       }
-      if (done) break;
+      if (done) break stream;
     }
+    if (!stopReason) throw new LLMError({ message: "\u6A21\u578B\u54CD\u5E94\u6D41\u63D0\u524D\u7ED3\u675F", code: "network", retryable: true });
   } finally {
     await reader.cancel().catch(() => {
     });
@@ -1352,7 +1352,6 @@ async function* streamAnthropicOnce(options, fetchImpl) {
     name: tc.name,
     arguments: tc.arguments || "{}"
   }));
-  stopReason ??= toolCalls.length > 0 ? "tool_calls" : contentAcc ? "stop" : "unknown";
   const thinkingBlocks = Array.from(thinkingBlocksAcc.entries()).sort(([a], [b]) => a - b).map(([, block]) => block);
   return {
     content: contentAcc || null,
@@ -1399,7 +1398,7 @@ async function* streamGeminiOnce(options, fetchImpl) {
   let usage = null;
   let stopReason;
   try {
-    while (true) {
+    stream: while (true) {
       const { done, value } = await readChunkWithIdleTimeout(reader, signal, idleTimeoutMs);
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
       const lines = buffer.split("\n");
@@ -1408,12 +1407,8 @@ async function* streamGeminiOnce(options, fetchImpl) {
         const trimmed = line.trim();
         if (!trimmed || !trimmed.startsWith("data:")) continue;
         const data = trimmed.slice(5).trimStart();
-        let parsed;
-        try {
-          parsed = JSON.parse(data);
-        } catch {
-          continue;
-        }
+        if (!data) continue;
+        const parsed = parseFrame(data);
         const candidates = parsed.candidates;
         if (candidates && candidates.length > 0) {
           const finishReason = candidates[0].finishReason;
@@ -1454,8 +1449,9 @@ async function* streamGeminiOnce(options, fetchImpl) {
           };
         }
       }
-      if (done) break;
+      if (done) break stream;
     }
+    if (!stopReason) throw new LLMError({ message: "\u6A21\u578B\u54CD\u5E94\u6D41\u63D0\u524D\u7ED3\u675F", code: "network", retryable: true });
   } finally {
     await reader.cancel().catch(() => {
     });
@@ -1467,7 +1463,6 @@ async function* streamGeminiOnce(options, fetchImpl) {
     name: tc.name,
     arguments: tc.arguments || "{}"
   }));
-  stopReason ??= toolCalls.length > 0 ? "tool_calls" : contentAcc ? "stop" : "unknown";
   return {
     content: contentAcc || null,
     toolCalls,
@@ -1484,7 +1479,33 @@ function resolveRetryPolicy(policy) {
     maxDelayMs: policy?.maxDelayMs ?? 1e4
   };
 }
+function parseFrame(data, anthropic = false) {
+  let frame;
+  try {
+    frame = JSON.parse(data);
+  } catch {
+    throw new LLMError({ message: "\u6A21\u578B\u54CD\u5E94\u4E8B\u4EF6\u683C\u5F0F\u9519\u8BEF", code: "invalid_json", retryable: false });
+  }
+  if (!frame || typeof frame !== "object" || Array.isArray(frame)) {
+    throw new LLMError({ message: "\u6A21\u578B\u54CD\u5E94\u4E8B\u4EF6\u7ED3\u6784\u9519\u8BEF", code: "invalid_json", retryable: false });
+  }
+  const parsed = frame;
+  if ((parsed.error || parsed.type === "error") && !(anthropic && parsed.type === "error")) {
+    throw new LLMError({ message: "\u6A21\u578B\u670D\u52A1\u8FD4\u56DE\u6D41\u5185\u9519\u8BEF", code: "server", retryable: true });
+  }
+  return parsed;
+}
 async function* streamChat(options) {
+  return yield* runChat(options, false);
+}
+async function* runChat(options, requireText) {
+  const report = (event) => {
+    try {
+      void Promise.resolve(options.onUsage?.(event)).catch(() => {
+      });
+    } catch {
+    }
+  };
   const fetchImpl = options.fetchImpl ?? fetch;
   const retryPolicy = resolveRetryPolicy(options.retry);
   const fallbacks = options.config.fallbackModels ?? [];
@@ -1549,7 +1570,10 @@ async function* streamChat(options) {
       lastAttemptedConfig = candidate;
       try {
         const result = yield* runSingleConfigWithRetry(candidate);
-        options.onUsage?.({
+        if (!result.content?.trim() && (requireText || !result.toolCalls?.length)) {
+          throw new LLMError({ message: "\u6A21\u578B\u8FD4\u56DE\u5185\u5BB9\u4E3A\u7A7A", code: "empty_response", retryable: false });
+        }
+        report({
           caller: options.caller,
           provider: result.provider,
           model: result.model,
@@ -1579,7 +1603,7 @@ async function* streamChat(options) {
     throw new LLMError({ message: "\u6240\u6709\u6A21\u578B\u5747\u8C03\u7528\u5931\u8D25", code: "unknown", retryable: false });
   } catch (err) {
     const classified = classifyLLMError(err);
-    options.onUsage?.({
+    report({
       caller: options.caller,
       provider: detectProvider(lastAttemptedConfig),
       model: lastAttemptedConfig.model,
@@ -1608,11 +1632,11 @@ async function chatComplete(options) {
     ...temperature !== void 0 ? { temperature } : {},
     ...maxTokens !== void 0 ? { maxTokens } : {}
   };
-  const gen = streamChat({
+  const gen = runChat({
     ...rest,
     config: mergedConfig,
     signal: combinedSignal
-  });
+  }, true);
   let result;
   while (true) {
     const next = await gen.next();
@@ -1621,43 +1645,33 @@ async function chatComplete(options) {
       break;
     }
   }
-  const text = result.content?.trim();
-  if (!text) {
-    throw new LLMError({
-      message: "\u6A21\u578B\u8FD4\u56DE\u5185\u5BB9\u4E3A\u7A7A",
-      code: "empty_response",
-      retryable: false
-    });
-  }
-  return text;
+  return result.content?.trim() ?? "";
 }
 
 // src/json.ts
 function extractJsonString(raw) {
   const trimmed = raw.trim();
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced?.[1]) return fenced[1].trim();
-  const firstObj = trimmed.indexOf("{");
-  const firstArr = trimmed.indexOf("[");
-  let start = -1;
-  let openChar = "{";
-  let closeChar = "}";
-  if (firstObj !== -1 && (firstArr === -1 || firstObj < firstArr)) {
-    start = firstObj;
-    openChar = "{";
-    closeChar = "}";
-  } else if (firstArr !== -1) {
-    start = firstArr;
-    openChar = "[";
-    closeChar = "]";
-  }
-  if (start !== -1) {
-    const end = trimmed.lastIndexOf(closeChar);
-    if (end > start) {
-      return trimmed.slice(start, end + 1);
+  const source = fenced?.[1]?.trim() || trimmed;
+  const start = source.search(/[\[{]/);
+  if (start < 0) return source;
+  const stack = [];
+  let quoted = false;
+  for (let i = start; i < source.length; i++) {
+    const char = source[i];
+    if (quoted && char === "\\") {
+      i++;
+    } else if (char === '"') {
+      quoted = !quoted;
+    } else if (!quoted) {
+      if (char === "{" || char === "[") stack.push(char === "{" ? "}" : "]");
+      if (char === "}" || char === "]") {
+        if (stack.pop() !== char) return source;
+        if (!stack.length) return source.slice(start, i + 1);
+      }
     }
   }
-  return openChar === "{" ? trimmed : trimmed;
+  return source;
 }
 function isSafeParseSchema(schema) {
   return Boolean(schema && typeof schema === "object" && typeof schema.safeParse === "function");

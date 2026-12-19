@@ -1,6 +1,6 @@
 {
   "name": "mrcap-llm",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "瓶盖先生个人 App 工厂的零依赖多协议 LLM 接入中台（OpenAI / Anthropic / Gemini 统一流式、JSON 强校验、Failover、Thinking、Vision 降级、连接测试、模型发现与 AST 门禁）",
   "license": "MIT",
   "author": "Joshuayang228",

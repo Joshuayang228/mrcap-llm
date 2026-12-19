@@ -11,31 +11,28 @@ import type { ChatJsonOptions, ChatMessage, SafeParseSchema } from './types'
 export function extractJsonString(raw: string): string {
   const trimmed = raw.trim()
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
-  if (fenced?.[1]) return fenced[1].trim()
+  const source = fenced?.[1]?.trim() || trimmed
+  const start = source.search(/[\[{]/)
+  if (start < 0) return source
 
-  const firstObj = trimmed.indexOf('{')
-  const firstArr = trimmed.indexOf('[')
-  let start = -1
-  let openChar = '{'
-  let closeChar = '}'
-
-  if (firstObj !== -1 && (firstArr === -1 || firstObj < firstArr)) {
-    start = firstObj
-    openChar = '{'
-    closeChar = '}'
-  } else if (firstArr !== -1) {
-    start = firstArr
-    openChar = '['
-    closeChar = ']'
-  }
-
-  if (start !== -1) {
-    const end = trimmed.lastIndexOf(closeChar)
-    if (end > start) {
-      return trimmed.slice(start, end + 1)
+  // 只取首个完整结构，字符串内的括号和转义引号不参与配对。
+  const stack: string[] = []
+  let quoted = false
+  for (let i = start; i < source.length; i++) {
+    const char = source[i]
+    if (quoted && char === '\\') {
+      i++
+    } else if (char === '"') {
+      quoted = !quoted
+    } else if (!quoted) {
+      if (char === '{' || char === '[') stack.push(char === '{' ? '}' : ']')
+      if (char === '}' || char === ']') {
+        if (stack.pop() !== char) return source
+        if (!stack.length) return source.slice(start, i + 1)
+      }
     }
   }
-  return openChar === '{' ? trimmed : trimmed
+  return source
 }
 
 function isSafeParseSchema<T>(schema: ChatJsonOptions<T>['schema']): schema is SafeParseSchema<T> {
