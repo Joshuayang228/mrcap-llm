@@ -398,11 +398,9 @@ function classifyLLMError(err) {
   return { code: "unknown", message: "\u6A21\u578B\u8C03\u7528\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5", retryable: false };
 }
 function createHttpLLMError(providerLabel, status, rawBody, retryAfterMs) {
-  const sanitized = rawBody.replace(/(?:sk|key|api[_-]?key|bearer)[=:\s]+[a-zA-Z0-9._-]{8,}/gi, "[REDACTED]").trim().slice(0, 300);
-  const code = inferErrorCode(status, sanitized);
-  const suffix = sanitized ? `: ${sanitized}` : "";
+  const code = inferErrorCode(status, rawBody.slice(0, 300));
   return new LLMError({
-    message: `${providerLabel} API error (${status})${suffix}`,
+    message: `${providerLabel} API error (${status})`,
     code,
     status,
     retryAfterMs
@@ -1524,8 +1522,10 @@ async function* streamChat(options) {
   return yield* runChat(options, false);
 }
 async function* runChat(options, requireText) {
+  let reported = false;
   const report = (event) => {
     try {
+      reported = true;
       void Promise.resolve(options.onUsage?.(event)).catch(() => {
       });
     } catch {
@@ -1639,6 +1639,17 @@ async function* runChat(options, requireText) {
       failoverUsed: lastAttemptedConfig !== candidates[0]
     });
     throw err;
+  } finally {
+    if (!reported) report({
+      caller: options.caller,
+      provider: detectProvider(lastAttemptedConfig),
+      model: lastAttemptedConfig.model,
+      durationMs: Math.max(0, Date.now() - totalStartedAt),
+      usage: null,
+      ok: false,
+      errorCode: "aborted",
+      failoverUsed: lastAttemptedConfig !== candidates[0]
+    });
   }
 }
 async function chatComplete(options) {

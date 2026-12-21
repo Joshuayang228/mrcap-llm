@@ -757,8 +757,10 @@ async function* runChat(
   requireText: boolean,
 ): AsyncGenerator<LLMStreamEvent, StreamChatResult> {
   // 统计回调是旁路观察者，不能因为上报失败再次请求模型或覆盖原始错误。
+  let reported = false
   const report = (event: Parameters<NonNullable<StreamChatOptions['onUsage']>>[0]) => {
     try {
+      reported = true
       void Promise.resolve(options.onUsage?.(event)).catch(() => {})
     } catch {
       // 同步上报失败同样隔离。
@@ -892,6 +894,16 @@ async function* runChat(
       failoverUsed: lastAttemptedConfig !== candidates[0],
     })
     throw err
+  } finally {
+    // 消费者提前 return 会跳过 catch，仍需记录取消，不能推断实际 token 为零。
+    if (!reported) report({
+      caller: options.caller,
+      provider: detectProvider(lastAttemptedConfig),
+      model: lastAttemptedConfig.model,
+      durationMs: Math.max(0, Date.now() - totalStartedAt),
+      usage: null, ok: false, errorCode: 'aborted',
+      failoverUsed: lastAttemptedConfig !== candidates[0],
+    })
   }
 }
 

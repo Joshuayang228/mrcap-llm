@@ -148,14 +148,10 @@ export function createHttpLLMError(
   rawBody: string,
   retryAfterMs?: number,
 ): LLMError {
-  const sanitized = rawBody
-    .replace(/(?:sk|key|api[_-]?key|bearer)[=:\s]+[a-zA-Z0-9._-]{8,}/gi, '[REDACTED]')
-    .trim()
-    .slice(0, 300)
-  const code = inferErrorCode(status, sanitized)
-  const suffix = sanitized ? `: ${sanitized}` : ''
+  // 响应正文仅用于分类，服务商可能回显凭据或用户内容。
+  const code = inferErrorCode(status, rawBody.slice(0, 300))
   return new LLMError({
-    message: `${providerLabel} API error (${status})${suffix}`,
+    message: `${providerLabel} API error (${status})`,
     code,
     status,
     retryAfterMs,

@@ -555,3 +555,18 @@ describe('协议兼容与流结束提前释放', () => {
     expect(cancel).toHaveBeenCalledOnce()
   })
 })
+
+it('reports early stream return once and never echoes upstream bodies', async () => {
+  const reports: LLMUsageReport[] = []
+  const gen = streamChat({
+    config: { baseUrl: 'https://example.invalid/v1', model: 'gpt-4o-mini', apiKey: 'fixture' },
+    messages: [{ role: 'user', content: 'hi' }],
+    fetchImpl: async () => new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'),
+    onUsage: r => reports.push(r),
+  })
+  expect((await gen.next()).done).toBe(false)
+  await gen.return(undefined as never)
+  expect(reports).toMatchObject([{ errorCode: 'aborted', ok: false, usage: null }])
+  const { createHttpLLMError } = await import('../src/errors')
+  expect(createHttpLLMError('test', 401, 'private fixture').message).not.toContain('private fixture')
+})
