@@ -73,12 +73,113 @@ function inspectImageBytes(bytes) {
   }
   return invalidImageResult();
 }
-function decodeBase64Image(value) {
-  if (typeof value !== "string" || !value || value.length > Math.ceil(MAX_GENERATED_IMAGE_BYTES / 3) * 4 + 4) {
+function normalizeDeclaredImageMime(raw) {
+  if (typeof raw !== "string") return null;
+  const lower = raw.trim().toLowerCase();
+  if (lower === "image/png") return "image/png";
+  if (lower === "image/jpeg" || lower === "image/jpg") return "image/jpeg";
+  if (lower === "image/webp") return "image/webp";
+  return null;
+}
+function decodeBase64Image(value, expectedMimeType) {
+  if (typeof value !== "string") invalidImageResult();
+  const compact = value.replace(/\s+/g, "");
+  if (!compact || compact.length % 4 !== 0 || compact.length > Math.ceil(MAX_GENERATED_IMAGE_BYTES / 3) * 4 + 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(compact)) {
     invalidImageResult();
   }
-  const bytes = Buffer.from(value, "base64");
-  return inspectImageBytes(bytes);
+  const bytes = Buffer.from(compact, "base64");
+  const inspected = inspectImageBytes(bytes);
+  if (expectedMimeType && inspected.mimeType !== expectedMimeType) {
+    invalidImageResult();
+  }
+  return inspected;
+}
+function isPrivateOrLoopbackHost(hostname) {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (!host) return true;
+  if (host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "::") return true;
+  if (host.startsWith("::ffff:")) {
+    const tail = host.slice("::ffff:".length);
+    if (tail.includes(".")) return isPrivateOrLoopbackHost(tail);
+    const hexParts = tail.split(":");
+    if (hexParts.length === 2) {
+      const hi = Number.parseInt(hexParts[0] || "", 16);
+      const lo = Number.parseInt(hexParts[1] || "", 16);
+      if (!Number.isNaN(hi) && !Number.isNaN(lo)) {
+        const ipv4 = `${hi >> 8 & 255}.${hi & 255}.${lo >> 8 & 255}.${lo & 255}`;
+        return isPrivateOrLoopbackHost(ipv4);
+      }
+    }
+    return true;
+  }
+  if (host.includes(":")) {
+    return /^(fc|fd|fe[89ab])/.test(host);
+  }
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4Match) {
+    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  return false;
+}
+function assertSafeExternalDownloadUrl(rawUrl, baseOrigin) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new MediaGenerationError("\u751F\u56FE\u670D\u52A1\u8FD4\u56DE\u4E86\u975E\u6CD5\u7684\u56FE\u7247\u4E0B\u8F7D\u94FE\u63A5\u3002");
+  }
+  if (parsed.username || parsed.password) {
+    throw new MediaGenerationError("\u751F\u56FE\u4E0B\u8F7D\u94FE\u63A5\u4E0D\u5141\u8BB8\u5305\u542B\u8BA4\u8BC1\u4FE1\u606F\u3002");
+  }
+  const sameOrigin = parsed.origin === baseOrigin;
+  if (!sameOrigin) {
+    if (parsed.protocol !== "https:") {
+      throw new MediaGenerationError("\u5916\u90E8\u56FE\u7247\u4E0B\u8F7D\u94FE\u63A5\u5FC5\u987B\u4F7F\u7528 HTTPS \u534F\u8BAE\u3002");
+    }
+    if (isPrivateOrLoopbackHost(parsed.hostname)) {
+      throw new MediaGenerationError("\u5DF2\u62E6\u622A\u6307\u5411\u672C\u5730\u6216\u5185\u7F51\u5730\u5740\u7684\u56FE\u7247\u4E0B\u8F7D\u94FE\u63A5\u3002");
+    }
+  } else if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new MediaGenerationError("\u751F\u56FE\u4E0B\u8F7D\u94FE\u63A5\u534F\u8BAE\u4E0D\u53D7\u652F\u6301\u3002");
+  }
+  return parsed.href;
+}
+async function readResponseBytesBounded(response, maxBytes) {
+  const declaredLen = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    throw new MediaGenerationError("\u751F\u6210\u7684\u56FE\u7247\u4F53\u79EF\u8D85\u51FA\u5B89\u5168\u4E0A\u9650\uFF088MB\uFF09\u3002");
+  }
+  if (!response.body) {
+    const buf = Buffer.from(await response.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+      throw new MediaGenerationError("\u751F\u6210\u7684\u56FE\u7247\u4F53\u79EF\u8D85\u51FA\u5B89\u5168\u4E0A\u9650\uFF088MB\uFF09\u3002");
+    }
+    return buf;
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => void 0);
+        throw new MediaGenerationError("\u751F\u6210\u7684\u56FE\u7247\u4F53\u79EF\u8D85\u51FA\u5B89\u5168\u4E0A\u9650\uFF088MB\uFF09\u3002");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
 }
 function mapAspectRatioToOpenAISize(aspectRatio) {
   if (aspectRatio === "16:9" || aspectRatio === "4:3") return "1536x1024";
@@ -130,7 +231,15 @@ async function generateImage(config, prompt, options = {}) {
   if (provider !== "openai" && provider !== "gemini") {
     throw new MediaGenerationError("\u5F53\u524D\u8FDE\u63A5\u534F\u8BAE\u4E0D\u652F\u6301\u751F\u56FE\uFF0C\u8BF7\u9009\u62E9 OpenAI \u517C\u5BB9\u6216 Gemini \u8FDE\u63A5\u3002");
   }
-  const base = new URL(config.baseUrl);
+  let base;
+  try {
+    base = new URL(config.baseUrl);
+  } catch {
+    throw new MediaGenerationError("\u751F\u56FE\u670D\u52A1\u5730\u5740\u683C\u5F0F\u65E0\u6548\uFF0C\u8BF7\u8F93\u5165\u5B8C\u6574\u7684 http/https \u5730\u5740\u3002");
+  }
+  if (base.protocol !== "http:" && base.protocol !== "https:" || base.search || base.hash || base.username || base.password) {
+    throw new MediaGenerationError("\u751F\u56FE\u670D\u52A1\u5730\u5740\u4E0D\u5141\u8BB8\u5305\u542B\u67E5\u8BE2\u53C2\u6570\u3001\u7247\u6BB5\u6216\u5185\u5D4C\u51ED\u636E\u3002");
+  }
   if (!config.apiKey?.trim() && !allowsKeylessConnection({ baseUrl: config.baseUrl, provider: config.provider })) {
     throw new MediaGenerationError("\u8BF7\u5148\u4E3A\u751F\u56FE\u8FDE\u63A5\u914D\u7F6E API Key\u3002");
   }
@@ -184,7 +293,7 @@ async function generateImage(config, prompt, options = {}) {
         if (!response.ok && (response.status === 404 || response.status === 405 || response.status === 501)) {
           unsupportedOpenAIEditEndpoints.add(editCacheKey);
           response = await fetchImpl(generationsUrl, { method: "POST", headers: jsonHeaders, body: generationsBody, signal: bounded });
-        } else if (!response.ok && (response.status === 400 || response.status === 422)) {
+        } else if (!response.ok && (response.status === 400 || response.status === 413 || response.status === 422)) {
           const errText = await response.text().catch(() => "");
           if (/not.?support|unsupport|unknown.?endpoint/i.test(errText)) {
             unsupportedOpenAIEditEndpoints.add(editCacheKey);
@@ -198,6 +307,16 @@ async function generateImage(config, prompt, options = {}) {
               body: retryPayload.body,
               signal: bounded
             });
+            if (!response.ok && (response.status === 404 || response.status === 405 || response.status === 501)) {
+              unsupportedOpenAIEditEndpoints.add(editCacheKey);
+              response = await fetchImpl(generationsUrl, { method: "POST", headers: jsonHeaders, body: generationsBody, signal: bounded });
+            } else if (!response.ok && (response.status === 400 || response.status === 422)) {
+              const retryErr = await response.text().catch(() => "");
+              if (/not.?support|unsupport|unknown.?endpoint/i.test(retryErr)) {
+                unsupportedOpenAIEditEndpoints.add(editCacheKey);
+                response = await fetchImpl(generationsUrl, { method: "POST", headers: jsonHeaders, body: generationsBody, signal: bounded });
+              }
+            }
           }
         }
       } else {
@@ -222,17 +341,24 @@ async function generateImage(config, prompt, options = {}) {
       const imagePart = parts.map((p) => asRecord(p).inlineData).find((v) => v !== void 0);
       if (!imagePart) invalidImageResult();
       const imgRec = asRecord(imagePart);
-      return decodeBase64Image(imgRec.data);
+      const declaredMime = normalizeDeclaredImageMime(imgRec.mimeType);
+      if (imgRec.mimeType !== void 0 && !declaredMime) invalidImageResult();
+      return decodeBase64Image(imgRec.data, declaredMime ?? void 0);
     }
     if (!Array.isArray(payload.data) || payload.data.length === 0) invalidImageResult();
     const item = asRecord(payload.data[0]);
     if (item.b64_json !== void 0) return decodeBase64Image(item.b64_json);
     if (typeof item.url !== "string") invalidImageResult();
-    const download = await fetchImpl(item.url, { headers: { Accept: "image/png,image/jpeg,image/webp" }, signal: bounded });
+    const safeDownloadUrl = assertSafeExternalDownloadUrl(item.url, base.origin);
+    const download = await fetchImpl(safeDownloadUrl, {
+      headers: { Accept: "image/png,image/jpeg,image/webp" },
+      redirect: "error",
+      signal: bounded
+    });
     if (!download.ok) {
       throw new MediaGenerationError("\u56FE\u7247\u5DF2\u751F\u6210\u4F46\u4E0B\u8F7D\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u670D\u52A1\u7AEF\u8BB0\u5F55\u907F\u514D\u91CD\u590D\u8BA1\u8D39\u3002");
     }
-    return inspectImageBytes(Buffer.from(await download.arrayBuffer()));
+    return inspectImageBytes(await readResponseBytesBounded(download, MAX_GENERATED_IMAGE_BYTES));
   } catch (err) {
     if (err instanceof MediaGenerationError) throw err;
     if (options.signal?.aborted) throw new MediaGenerationError("\u5DF2\u53D6\u6D88\u751F\u56FE\uFF1B\u670D\u52A1\u7AEF\u53EF\u80FD\u4ECD\u5728\u5904\u7406\u3002");

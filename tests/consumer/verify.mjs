@@ -66,6 +66,7 @@ import {
   type LLMConfig,
 } from 'mrcap-llm'
 import { auditMrcapLlm } from 'mrcap-llm/gate'
+import { buildTtsCacheKey, inspectImageBytes, patchStreamingWavHeader } from 'mrcap-llm/media'
 
 export async function runSmoke() {
   const cfg: LLMConfig = {
@@ -102,6 +103,10 @@ export async function runSmoke() {
   if (!models.ok || models.models[0] !== 'gpt-4o-mini') throw new Error('listModels smoke failed')
   const violations = auditMrcapLlm({ srcDir: 'src' })
   if (violations.length > 0) throw new Error('unexpected gate violations')
+  const pngHeader = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(24)])
+  if (inspectImageBytes(pngHeader).mimeType !== 'image/png') throw new Error('media inspect failed')
+  if (!buildTtsCacheKey({ text: 'hi', model: 'm', voice: 'v', format: 'wav' })) throw new Error('media tts key failed')
+  if (patchStreamingWavHeader(Buffer.alloc(44)).byteLength !== 44) throw new Error('media wav patch failed')
 }
 `,
     'utf8',
@@ -118,6 +123,12 @@ export async function runSmoke() {
     join(appDir, 'node_modules', 'typescript'),
     'junction',
   )
+  mkdirSync(join(appDir, 'node_modules', '@types'), { recursive: true })
+  symlinkSync(
+    join(repoRoot, 'node_modules', '@types', 'node'),
+    join(appDir, 'node_modules', '@types', 'node'),
+    'junction',
+  )
 
   const tscBin = join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc')
   execFileSync(process.execPath, [tscBin, '-p', join(appDir, 'tsconfig.json')], {
@@ -129,6 +140,7 @@ export async function runSmoke() {
     join(appDir, 'consumer-run.mjs'),
     `import { PROVIDER_PRESETS, chatJson, listModels } from 'mrcap-llm'
 import { auditMrcapLlm } from 'mrcap-llm/gate'
+import { buildTtsCacheKey, inspectImageBytes, patchStreamingWavHeader } from 'mrcap-llm/media'
 
 const encoder = new TextEncoder()
 const res = await chatJson({
@@ -160,7 +172,11 @@ if (!models.ok || models.models[0] !== 'gemini-2.5-flash') throw new Error('gemi
 const violations = auditMrcapLlm({ srcDir: 'src' })
 if (violations.length !== 0) throw new Error('gate failed: ' + JSON.stringify(violations))
 
-console.log('消费端通过 · npm tarball / TS / ESM / Gate / chatJson / listModels (' + PROVIDER_PRESETS.length + ' presets)')
+const pngHeader = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(24)])
+if (inspectImageBytes(pngHeader).mimeType !== 'image/png') throw new Error('media runtime inspect failed')
+if (!buildTtsCacheKey({ text: 'hi', model: 'm', voice: 'v', format: 'wav' })) throw new Error('media runtime tts key failed')
+
+console.log('消费端通过 · npm tarball / TS / ESM / Gate / Media / chatJson / listModels (' + PROVIDER_PRESETS.length + ' presets)')
 `,
     'utf8',
   )

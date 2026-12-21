@@ -48,12 +48,136 @@ export function inspectImageBytes(bytes: Buffer): GeneratedImageBytes {
   return invalidImageResult()
 }
 
-function decodeBase64Image(value: unknown): GeneratedImageBytes {
-  if (typeof value !== 'string' || !value || value.length > Math.ceil(MAX_GENERATED_IMAGE_BYTES / 3) * 4 + 4) {
+function normalizeDeclaredImageMime(raw: unknown): GeneratedImageBytes['mimeType'] | null {
+  if (typeof raw !== 'string') return null
+  const lower = raw.trim().toLowerCase()
+  if (lower === 'image/png') return 'image/png'
+  if (lower === 'image/jpeg' || lower === 'image/jpg') return 'image/jpeg'
+  if (lower === 'image/webp') return 'image/webp'
+  return null
+}
+
+function decodeBase64Image(value: unknown, expectedMimeType?: GeneratedImageBytes['mimeType']): GeneratedImageBytes {
+  if (typeof value !== 'string') invalidImageResult()
+  const compact = value.replace(/\s+/g, '')
+  if (
+    !compact ||
+    compact.length % 4 !== 0 ||
+    compact.length > Math.ceil(MAX_GENERATED_IMAGE_BYTES / 3) * 4 + 4 ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(compact)
+  ) {
     invalidImageResult()
   }
-  const bytes = Buffer.from(value, 'base64')
-  return inspectImageBytes(bytes)
+  const bytes = Buffer.from(compact, 'base64')
+  const inspected = inspectImageBytes(bytes)
+  if (expectedMimeType && inspected.mimeType !== expectedMimeType) {
+    invalidImageResult()
+  }
+  return inspected
+}
+
+function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  if (!host) return true
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '::1' || host === '::') return true
+
+  // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1 / ::ffff:7f00:1)
+  if (host.startsWith('::ffff:')) {
+    const tail = host.slice('::ffff:'.length)
+    if (tail.includes('.')) return isPrivateOrLoopbackHost(tail)
+    const hexParts = tail.split(':')
+    if (hexParts.length === 2) {
+      const hi = Number.parseInt(hexParts[0] || '', 16)
+      const lo = Number.parseInt(hexParts[1] || '', 16)
+      if (!Number.isNaN(hi) && !Number.isNaN(lo)) {
+        const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
+        return isPrivateOrLoopbackHost(ipv4)
+      }
+    }
+    return true
+  }
+
+  // IPv6 ULA (fc00::/7) 与链路本地 (fe80::/10)
+  if (host.includes(':')) {
+    return /^(fc|fd|fe[89ab])/.test(host)
+  }
+
+  // IPv4 字面量检查（拒绝环回、未指定、链路本地/云元数据、RFC1918 与 CGNAT）
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (ipv4Match) {
+    const [a, b] = [Number(ipv4Match[1]), Number(ipv4Match[2])]
+    if (a === 0 || a === 10 || a === 127) return true
+    if (a === 169 && b === 254) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 192 && b === 168) return true
+    if (a === 100 && b >= 64 && b <= 127) return true
+  }
+
+  return false
+}
+
+/**
+ * 校验模型返回的外部图片下载 URL，防止恶意中转把请求引导到内网/环回/云元数据地址（SSRF）。
+ * 允许同源地址（适配本地自建生图服务）；跨源下载强制 HTTPS 且拦截内网 IP 字面量与凭据段。
+ */
+function assertSafeExternalDownloadUrl(rawUrl: string, baseOrigin: string): string {
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    throw new MediaGenerationError('生图服务返回了非法的图片下载链接。')
+  }
+  if (parsed.username || parsed.password) {
+    throw new MediaGenerationError('生图下载链接不允许包含认证信息。')
+  }
+  const sameOrigin = parsed.origin === baseOrigin
+  if (!sameOrigin) {
+    if (parsed.protocol !== 'https:') {
+      throw new MediaGenerationError('外部图片下载链接必须使用 HTTPS 协议。')
+    }
+    if (isPrivateOrLoopbackHost(parsed.hostname)) {
+      throw new MediaGenerationError('已拦截指向本地或内网地址的图片下载链接。')
+    }
+  } else if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new MediaGenerationError('生图下载链接协议不受支持。')
+  }
+  return parsed.href
+}
+
+/**
+ * 有界流式读取响应体，先检查 Content-Length 并在逐块累加时强制不超过 maxBytes，防超大响应 OOM。
+ */
+async function readResponseBytesBounded(response: Response, maxBytes: number): Promise<Buffer> {
+  const declaredLen = Number(response.headers.get('content-length'))
+  if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+    throw new MediaGenerationError('生成的图片体积超出安全上限（8MB）。')
+  }
+  if (!response.body) {
+    const buf = Buffer.from(await response.arrayBuffer())
+    if (buf.byteLength > maxBytes) {
+      throw new MediaGenerationError('生成的图片体积超出安全上限（8MB）。')
+    }
+    return buf
+  }
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value) continue
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined)
+        throw new MediaGenerationError('生成的图片体积超出安全上限（8MB）。')
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  return Buffer.concat(chunks, total)
 }
 
 function mapAspectRatioToOpenAISize(aspectRatio?: ImageAspectRatio): string | undefined {
@@ -114,7 +238,21 @@ export async function generateImage(
     throw new MediaGenerationError('当前连接协议不支持生图，请选择 OpenAI 兼容或 Gemini 连接。')
   }
 
-  const base = new URL(config.baseUrl)
+  let base: URL
+  try {
+    base = new URL(config.baseUrl)
+  } catch {
+    throw new MediaGenerationError('生图服务地址格式无效，请输入完整的 http/https 地址。')
+  }
+  if (
+    (base.protocol !== 'http:' && base.protocol !== 'https:') ||
+    base.search ||
+    base.hash ||
+    base.username ||
+    base.password
+  ) {
+    throw new MediaGenerationError('生图服务地址不允许包含查询参数、片段或内嵌凭据。')
+  }
   if (!config.apiKey?.trim() && !allowsKeylessConnection({ baseUrl: config.baseUrl, provider: config.provider })) {
     throw new MediaGenerationError('请先为生图连接配置 API Key。')
   }
@@ -174,7 +312,7 @@ export async function generateImage(
         if (!response.ok && (response.status === 404 || response.status === 405 || response.status === 501)) {
           unsupportedOpenAIEditEndpoints.add(editCacheKey)
           response = await fetchImpl(generationsUrl, { method: 'POST', headers: jsonHeaders, body: generationsBody, signal: bounded })
-        } else if (!response.ok && (response.status === 400 || response.status === 422)) {
+        } else if (!response.ok && (response.status === 400 || response.status === 413 || response.status === 422)) {
           const errText = await response.text().catch(() => '')
           if (/not.?support|unsupport|unknown.?endpoint/i.test(errText)) {
             unsupportedOpenAIEditEndpoints.add(editCacheKey)
@@ -188,6 +326,16 @@ export async function generateImage(
               body: retryPayload.body as unknown as BodyInit,
               signal: bounded,
             })
+            if (!response.ok && (response.status === 404 || response.status === 405 || response.status === 501)) {
+              unsupportedOpenAIEditEndpoints.add(editCacheKey)
+              response = await fetchImpl(generationsUrl, { method: 'POST', headers: jsonHeaders, body: generationsBody, signal: bounded })
+            } else if (!response.ok && (response.status === 400 || response.status === 422)) {
+              const retryErr = await response.text().catch(() => '')
+              if (/not.?support|unsupport|unknown.?endpoint/i.test(retryErr)) {
+                unsupportedOpenAIEditEndpoints.add(editCacheKey)
+                response = await fetchImpl(generationsUrl, { method: 'POST', headers: jsonHeaders, body: generationsBody, signal: bounded })
+              }
+            }
           }
         }
       } else {
@@ -214,7 +362,9 @@ export async function generateImage(
       const imagePart = parts.map((p) => asRecord(p).inlineData).find((v) => v !== undefined)
       if (!imagePart) invalidImageResult()
       const imgRec = asRecord(imagePart)
-      return decodeBase64Image(imgRec.data)
+      const declaredMime = normalizeDeclaredImageMime(imgRec.mimeType)
+      if (imgRec.mimeType !== undefined && !declaredMime) invalidImageResult()
+      return decodeBase64Image(imgRec.data, declaredMime ?? undefined)
     }
 
     if (!Array.isArray(payload.data) || payload.data.length === 0) invalidImageResult()
@@ -222,12 +372,17 @@ export async function generateImage(
     if (item.b64_json !== undefined) return decodeBase64Image(item.b64_json)
     if (typeof item.url !== 'string') invalidImageResult()
 
-    // 外部下载链接绝不携带上游服务 API Key
-    const download = await fetchImpl(item.url, { headers: { Accept: 'image/png,image/jpeg,image/webp' }, signal: bounded })
+    // 外部下载链接绝不携带上游服务 API Key，禁止重定向并拦截 SSRF 与超大体积响应
+    const safeDownloadUrl = assertSafeExternalDownloadUrl(item.url, base.origin)
+    const download = await fetchImpl(safeDownloadUrl, {
+      headers: { Accept: 'image/png,image/jpeg,image/webp' },
+      redirect: 'error',
+      signal: bounded,
+    })
     if (!download.ok) {
       throw new MediaGenerationError('图片已生成但下载失败，请检查服务端记录避免重复计费。')
     }
-    return inspectImageBytes(Buffer.from(await download.arrayBuffer()))
+    return inspectImageBytes(await readResponseBytesBounded(download, MAX_GENERATED_IMAGE_BYTES))
   } catch (err) {
     if (err instanceof MediaGenerationError) throw err
     if (options.signal?.aborted) throw new MediaGenerationError('已取消生图；服务端可能仍在处理。')
