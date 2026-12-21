@@ -17,7 +17,7 @@
 ```json
 {
   "dependencies": {
-    "mrcap-llm": "github:Joshuayang228/mrcap-llm#v0.2.1"
+    "mrcap-llm": "github:Joshuayang228/mrcap-llm#v0.2.2"
   }
 }
 ```
