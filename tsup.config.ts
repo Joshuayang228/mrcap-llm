@@ -11,6 +11,16 @@ export default defineConfig([
     splitting: false,
   },
   {
+    entry: { media: 'src/media/index.ts' },
+    format: ['esm'],
+    dts: true,
+    sourcemap: true,
+    clean: false,
+    target: 'es2022',
+    splitting: false,
+    external: ['node:crypto'],
+  },
+  {
     entry: { gate: 'src/gate/index.ts' },
     format: ['esm'],
     dts: true,
