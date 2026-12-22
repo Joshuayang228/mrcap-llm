@@ -15,9 +15,10 @@ function detectProvider(config) {
   if (config.provider && config.provider !== "auto") return config.provider;
   return detectProviderFromBaseUrl(config.baseUrl);
 }
-function appendApiPath(baseUrl, path) {
+function appendApiPath(baseUrl, path, exactBaseUrl = false) {
   const base = baseUrl.trim().replace(/\/+$/, "");
   const normalizedPath = path.replace(/^\/+/, "");
+  if (exactBaseUrl) return base + "/" + normalizedPath.replace(/^v1(?:beta)?\//i, "");
   const basePath = (base.match(/^https?:\/\/[^/]+(\/.*)?$/i)?.[1] ?? "").replace(/\/+$/, "");
   if (/\/v\d+$/i.test(basePath) && /^v1\//i.test(normalizedPath)) {
     return `${base}/${normalizedPath.replace(/^v1\//i, "")}`;
@@ -367,33 +368,58 @@ async function generateImage(config, prompt, options = {}) {
   }
 }
 
+// src/portable.ts
+function isDeepSeekMediaEndpoint(baseUrl) {
+  try {
+    const host = new URL(baseUrl).hostname;
+    return host === "deepseek.com" || host.endsWith(".deepseek.com");
+  } catch {
+    return false;
+  }
+}
+function buildSpeechRequest(config, text) {
+  const deep = isDeepSeekMediaEndpoint(config.baseUrl);
+  const format = deep ? "wav" : config.format ?? "mp3";
+  const voice = deep ? config.voice === "tide" ? "tide" : "stella" : config.voice || "alloy";
+  const model = deep ? "deepseek-tts" : config.model || "tts-1";
+  const url = appendApiPath(config.baseUrl, deep ? "v1/tools/tts" : "v1/audio/speech", config.exactBaseUrl);
+  const body = deep ? { text: text.trim(), voice_id: voice, format: "wav", filter_markdown: true } : { model, input: text.trim(), voice, response_format: format };
+  return { url, body, format, model, voice };
+}
+function buildTranscriptionRequest(config, audio, fileName, language) {
+  const deep = isDeepSeekMediaEndpoint(config.baseUrl);
+  const form = new FormData();
+  form.append("file", audio, fileName);
+  if (!deep) {
+    form.append("model", config.model || "whisper-1");
+    if (language) form.append("language", language);
+  }
+  return { url: appendApiPath(config.baseUrl, deep ? "v1/tools/asr" : "v1/audio/transcriptions", config.exactBaseUrl), form };
+}
+function patchStreamingWavBytes(bytes) {
+  if (bytes.length < 44) return bytes;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(0) !== 1380533830 || view.getUint32(8) !== 1463899717) return bytes;
+  const copy = new Uint8Array(bytes);
+  const out = new DataView(copy.buffer);
+  out.setUint32(4, copy.length - 8, true);
+  for (let pos = 12; pos + 8 <= copy.length; ) {
+    if (view.getUint32(pos) === 1684108385) {
+      out.setUint32(pos + 4, copy.length - pos - 8, true);
+      break;
+    }
+    const size = view.getUint32(pos + 4, true);
+    pos += 8 + size + size % 2;
+  }
+  return copy;
+}
+
 // src/media/speech.ts
 import { createHash } from "crypto";
 var DEFAULT_SPEECH_TIMEOUT_MS = 45e3;
-function isDeepSeekMediaEndpoint(baseUrl) {
-  return baseUrl.toLowerCase().includes("deepseek.com");
-}
 function patchStreamingWavHeader(buffer) {
-  if (buffer.byteLength < 44) return buffer;
-  if (buffer.toString("ascii", 0, 4) !== "RIFF" || buffer.toString("ascii", 8, 12) !== "WAVE") {
-    return buffer;
-  }
-  const patched = Buffer.from(buffer);
-  patched.writeUInt32LE(patched.byteLength - 8, 4);
-  let offset = 12;
-  while (offset + 8 <= patched.byteLength) {
-    const chunkId = patched.toString("ascii", offset, offset + 4);
-    if (chunkId === "data") {
-      patched.writeUInt32LE(patched.byteLength - (offset + 8), offset + 4);
-      break;
-    }
-    const chunkSize = patched.readUInt32LE(offset + 4);
-    if (chunkSize === 4294967295 || offset + 8 + chunkSize > patched.byteLength) {
-      break;
-    }
-    offset += 8 + chunkSize + chunkSize % 2;
-  }
-  return patched;
+  const bytes = patchStreamingWavBytes(buffer);
+  return bytes === buffer ? buffer : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length);
 }
 function buildTtsCacheKey(input) {
   const normalized = `v2|${input.text.trim()}|${input.model}|${input.voice}|${input.format}`;
@@ -406,12 +432,11 @@ async function synthesizeSpeech(config, input) {
   if (!config.apiKey?.trim() && !allowsKeylessConnection({ baseUrl: config.baseUrl, provider: config.provider })) {
     throw new MediaGenerationError("\u8BF7\u5148\u914D\u7F6E TTS API Key\u3002");
   }
-  const useDeepSeek = isDeepSeekMediaEndpoint(config.baseUrl);
-  const format = useDeepSeek ? "wav" : input.format ?? config.format ?? "mp3";
-  const voice = useDeepSeek ? (input.voice ?? config.voice) === "tide" ? "tide" : "stella" : input.voice ?? config.voice ?? "alloy";
-  const modelName = useDeepSeek ? "deepseek-tts" : config.model || "tts-1";
-  const endpoint = useDeepSeek ? appendApiPath(config.baseUrl, "v1/tools/tts") : appendApiPath(config.baseUrl, "v1/audio/speech");
-  const body = useDeepSeek ? { text, voice_id: voice, format: "wav", filter_markdown: true } : { model: modelName, input: text, voice, response_format: format };
+  const { url: endpoint, format, voice, model: modelName, body } = buildSpeechRequest({
+    ...config,
+    voice: input.voice ?? config.voice,
+    format: input.format ?? config.format
+  }, text);
   const fetchImpl = input.fetchImpl ?? fetch;
   const bounded = AbortSignal.any([
     AbortSignal.timeout(config.timeoutMs ?? DEFAULT_SPEECH_TIMEOUT_MS),
@@ -449,21 +474,10 @@ async function transcribeAudio(config, input) {
   if (!config.apiKey?.trim() && !allowsKeylessConnection({ baseUrl: config.baseUrl, provider: config.provider })) {
     throw new MediaGenerationError("\u8BF7\u5148\u914D\u7F6E STT API Key\u3002");
   }
-  const useDeepSeek = isDeepSeekMediaEndpoint(config.baseUrl);
   const isWav = input.mimeType.includes("wav") || (input.fileName ?? "").endsWith(".wav");
   const fileName = isWav ? "speech.wav" : input.fileName || "speech.webm";
-  const form = new FormData();
-  form.append(
-    "file",
-    new Blob([new Uint8Array(input.bytes)], { type: isWav ? "audio/wav" : input.mimeType || "audio/webm" }),
-    fileName
-  );
-  if (!useDeepSeek) {
-    form.append("model", config.model || "whisper-1");
-    const lang = input.language ?? config.language;
-    if (lang) form.append("language", lang);
-  }
-  const endpoint = useDeepSeek ? appendApiPath(config.baseUrl, "v1/tools/asr") : appendApiPath(config.baseUrl, "v1/audio/transcriptions");
+  const audio = new Blob([new Uint8Array(input.bytes)], { type: isWav ? "audio/wav" : input.mimeType || "audio/webm" });
+  const { url: endpoint, form } = buildTranscriptionRequest(config, audio, fileName, input.language ?? config.language);
   const fetchImpl = input.fetchImpl ?? fetch;
   const bounded = AbortSignal.any([
     AbortSignal.timeout(config.timeoutMs ?? DEFAULT_SPEECH_TIMEOUT_MS),

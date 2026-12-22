@@ -24,6 +24,8 @@ export interface FallbackModelConfig {
 
 export interface LLMConfig {
   provider?: LLMProvider
+  /** 已配置完整前缀的代理不再自动追加 v1 或 v1beta。 */
+  exactBaseUrl?: boolean
   baseUrl: string
   apiKey: string
   model: string

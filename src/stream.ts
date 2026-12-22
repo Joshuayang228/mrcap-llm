@@ -677,13 +677,7 @@ async function* streamGeminiOnce(
         }
 
         const usageMeta = parsed.usageMetadata as Record<string, number> | undefined
-        if (usageMeta) {
-          usage = {
-            promptTokens: usageMeta.promptTokenCount ?? 0,
-            completionTokens: usageMeta.candidatesTokenCount ?? 0,
-            ...(usageMeta.cachedContentTokenCount ? { cacheReadTokens: usageMeta.cachedContentTokenCount } : {}),
-          }
-        }
+        if (usageMeta) usage = extractGeminiUsage(usageMeta) ?? usage
       }
       if (done) break stream
     }
@@ -944,4 +938,19 @@ export async function chatComplete(options: ChatCompleteOptions): Promise<string
   }
 
   return result.content?.trim() ?? ''
+}
+
+// Gemini 分开返回工具输入和思考输出。缓存已含在输入中；仅报告总量时不猜测分项。
+export function extractGeminiUsage(raw: Record<string, unknown>): LLMUsage | null {
+  const count = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : undefined
+  const input = count(raw.promptTokenCount)
+  const output = count(raw.candidatesTokenCount)
+  const thoughts = count(raw.thoughtsTokenCount)
+  const cached = count(raw.cachedContentTokenCount)
+  if (input === undefined || (output === undefined && thoughts === undefined)) return null
+  return {
+    promptTokens: input + (count(raw.toolUsePromptTokenCount) ?? 0),
+    completionTokens: (output ?? 0) + (thoughts ?? 0),
+    ...(cached !== undefined && { cacheReadTokens: cached }),
+  }
 }

@@ -259,7 +259,7 @@ describe('三协议 SSE 流式引擎、重试、Failover 与 Vision 降级', () 
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
       makeSseResponse([
         'data: {"candidates":[{"content":{"parts":[{"text":"思路","thought":true},{"text":"完成"}]}}]}\n',
-        'data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"ping","args":{"n":1}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":80,"candidatesTokenCount":12}}\n',
+        'data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"ping","args":{"n":1}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":80,"candidatesTokenCount":12,"thoughtsTokenCount":5,"toolUsePromptTokenCount":3}}\n',
       ]),
     )
 
@@ -281,7 +281,7 @@ describe('三协议 SSE 流式引擎、重试、Failover 与 Vision 降级', () 
     expect(result.content).toBe('完成')
     expect(result.reasoning).toBe('思路')
     expect(result.toolCalls).toEqual([{ id: 'gemini_call_0', name: 'ping', arguments: '{"n":1}' }])
-    expect(result.usage).toEqual({ promptTokens: 80, completionTokens: 12 })
+    expect(result.usage).toEqual({ promptTokens: 83, completionTokens: 17 })
   })
 
   it('429 触发自动重试；主模型失败后顺序 Failover 且 413 阻止误降级', async () => {

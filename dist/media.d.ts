@@ -15,6 +15,8 @@ interface GeneratedImageBytes {
 }
 interface MediaConnectionConfig {
     provider?: LLMProvider;
+    /** 已配置完整前缀的代理不再自动追加 v1 或 v1beta。 */
+    exactBaseUrl?: boolean;
     baseUrl: string;
     apiKey?: string;
     model: string;
@@ -76,9 +78,7 @@ declare function inspectImageBytes(bytes: Buffer): GeneratedImageBytes;
 declare function generateImage(config: MediaConnectionConfig, prompt: string, options?: GenerateImageOptions): Promise<GeneratedImageBytes>;
 
 declare function isDeepSeekMediaEndpoint(baseUrl: string): boolean;
-/**
- * 修复流式 WAV 头部的 0xFFFFFFFF 占位长度（提纯自 SceneSpeak 对 DeepSeek `/v1/tools/tts` 的实战修复）。
- */
+
 declare function patchStreamingWavHeader(buffer: Buffer): Buffer;
 declare function buildTtsCacheKey(input: {
     text: string;

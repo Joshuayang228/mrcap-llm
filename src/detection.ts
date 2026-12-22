@@ -27,9 +27,10 @@ export function detectProvider(config: Pick<LLMConfig, 'baseUrl' | 'provider'>):
  * 设计意图：当 Base URL 末尾已带版本段时，自动剥离 `path` 开头的 `v1/` 或 `v1beta/`，防止重复版本前缀。
  * 关键约束：保留 Base URL 原有前缀（如 `/compatible-mode/v1`、`/api/paas/v4`），不破坏中转站路径。
  */
-export function appendApiPath(baseUrl: string, path: string): string {
+export function appendApiPath(baseUrl: string, path: string, exactBaseUrl = false): string {
   const base = baseUrl.trim().replace(/\/+$/, '')
   const normalizedPath = path.replace(/^\/+/, '')
+  if (exactBaseUrl) return base + '/' + normalizedPath.replace(/^v1(?:beta)?\//i, '')
   const basePath = (base.match(/^https?:\/\/[^/]+(\/.*)?$/i)?.[1] ?? '').replace(/\/+$/, '')
 
   if (/\/v\d+$/i.test(basePath) && /^v1\//i.test(normalizedPath)) {

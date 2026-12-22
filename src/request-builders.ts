@@ -378,7 +378,7 @@ export function buildAnthropicRequest(input: {
   }
 
   return {
-    url: appendApiPath(config.baseUrl, 'v1/messages'),
+    url: appendApiPath(config.baseUrl, 'v1/messages', config.exactBaseUrl),
     headers,
     body,
   }
@@ -511,7 +511,7 @@ export function buildGeminiRequest(input: {
   const action = stream ? 'streamGenerateContent' : 'generateContent'
   const suffix = stream ? '?alt=sse' : ''
   return {
-    url: `${appendApiPath(config.baseUrl, `v1beta/models/${model}:${action}`)}${suffix}`,
+    url: `${appendApiPath(config.baseUrl, `v1beta/models/${model}:${action}`, config.exactBaseUrl)}${suffix}`,
     headers: {
       'Content-Type': 'application/json',
       'x-goog-api-key': config.apiKey,

@@ -193,7 +193,7 @@ function classifyHttpStatus(status: number): { error: string; reason: LLMModelFe
  * 拉取当前连接下的可用模型清单（支持 OpenAI Compatible / Anthropic / Gemini 三协议）。
  */
 export async function listModels(
-  config: Pick<LLMConfig, 'baseUrl' | 'apiKey' | 'provider'>,
+  config: Pick<LLMConfig, 'baseUrl' | 'apiKey' | 'provider' | 'exactBaseUrl'>,
   options?: { fetchImpl?: typeof fetch; timeoutMs?: number; signal?: AbortSignal },
 ): Promise<LLMModelFetchResult> {
   if (!config.baseUrl.trim()) {
@@ -208,20 +208,20 @@ export async function listModels(
   let headers: Record<string, string>
 
   if (provider === 'gemini') {
-    url = appendApiPath(config.baseUrl, 'v1beta/models')
+    url = appendApiPath(config.baseUrl, 'v1beta/models', config.exactBaseUrl)
     headers = {
       'Content-Type': 'application/json',
       'x-goog-api-key': config.apiKey,
     }
   } else if (provider === 'anthropic') {
-    url = appendApiPath(config.baseUrl, 'v1/models')
+    url = appendApiPath(config.baseUrl, 'v1/models', config.exactBaseUrl)
     headers = {
       'Content-Type': 'application/json',
       'x-api-key': config.apiKey,
       'anthropic-version': '2023-06-01',
     }
   } else {
-    url = appendApiPath(config.baseUrl, 'v1/models')
+    url = appendApiPath(config.baseUrl, 'v1/models', config.exactBaseUrl)
     headers = {
       'Content-Type': 'application/json',
       ...(config.apiKey.trim() ? { Authorization: `Bearer ${config.apiKey}` } : {}),

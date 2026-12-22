@@ -254,9 +254,10 @@ function detectProvider(config) {
   if (config.provider && config.provider !== "auto") return config.provider;
   return detectProviderFromBaseUrl(config.baseUrl);
 }
-function appendApiPath(baseUrl, path) {
+function appendApiPath(baseUrl, path, exactBaseUrl = false) {
   const base = baseUrl.trim().replace(/\/+$/, "");
   const normalizedPath = path.replace(/^\/+/, "");
+  if (exactBaseUrl) return base + "/" + normalizedPath.replace(/^v1(?:beta)?\//i, "");
   const basePath = (base.match(/^https?:\/\/[^/]+(\/.*)?$/i)?.[1] ?? "").replace(/\/+$/, "");
   if (/\/v\d+$/i.test(basePath) && /^v1\//i.test(normalizedPath)) {
     return `${base}/${normalizedPath.replace(/^v1\//i, "")}`;
@@ -812,7 +813,7 @@ function buildAnthropicRequest(input) {
     headers["anthropic-beta"] = "prompt-caching-2024-07-31";
   }
   return {
-    url: appendApiPath(config.baseUrl, "v1/messages"),
+    url: appendApiPath(config.baseUrl, "v1/messages", config.exactBaseUrl),
     headers,
     body
   };
@@ -919,7 +920,7 @@ function buildGeminiRequest(input) {
   const action = stream ? "streamGenerateContent" : "generateContent";
   const suffix = stream ? "?alt=sse" : "";
   return {
-    url: `${appendApiPath(config.baseUrl, `v1beta/models/${model}:${action}`)}${suffix}`,
+    url: `${appendApiPath(config.baseUrl, `v1beta/models/${model}:${action}`, config.exactBaseUrl)}${suffix}`,
     headers: {
       "Content-Type": "application/json",
       "x-goog-api-key": config.apiKey
@@ -1464,13 +1465,7 @@ async function* streamGeminiOnce(options, fetchImpl) {
           }
         }
         const usageMeta = parsed.usageMetadata;
-        if (usageMeta) {
-          usage = {
-            promptTokens: usageMeta.promptTokenCount ?? 0,
-            completionTokens: usageMeta.candidatesTokenCount ?? 0,
-            ...usageMeta.cachedContentTokenCount ? { cacheReadTokens: usageMeta.cachedContentTokenCount } : {}
-          };
-        }
+        if (usageMeta) usage = extractGeminiUsage(usageMeta) ?? usage;
       }
       if (done) break stream;
     }
@@ -1682,6 +1677,19 @@ async function chatComplete(options) {
     }
   }
   return result.content?.trim() ?? "";
+}
+function extractGeminiUsage(raw) {
+  const count = (n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : void 0;
+  const input = count(raw.promptTokenCount);
+  const output = count(raw.candidatesTokenCount);
+  const thoughts = count(raw.thoughtsTokenCount);
+  const cached = count(raw.cachedContentTokenCount);
+  if (input === void 0 || output === void 0 && thoughts === void 0) return null;
+  return {
+    promptTokens: input + (count(raw.toolUsePromptTokenCount) ?? 0),
+    completionTokens: (output ?? 0) + (thoughts ?? 0),
+    ...cached !== void 0 && { cacheReadTokens: cached }
+  };
 }
 
 // src/json.ts
@@ -1957,20 +1965,20 @@ async function listModels(config, options) {
   let url;
   let headers;
   if (provider === "gemini") {
-    url = appendApiPath(config.baseUrl, "v1beta/models");
+    url = appendApiPath(config.baseUrl, "v1beta/models", config.exactBaseUrl);
     headers = {
       "Content-Type": "application/json",
       "x-goog-api-key": config.apiKey
     };
   } else if (provider === "anthropic") {
-    url = appendApiPath(config.baseUrl, "v1/models");
+    url = appendApiPath(config.baseUrl, "v1/models", config.exactBaseUrl);
     headers = {
       "Content-Type": "application/json",
       "x-api-key": config.apiKey,
       "anthropic-version": "2023-06-01"
     };
   } else {
-    url = appendApiPath(config.baseUrl, "v1/models");
+    url = appendApiPath(config.baseUrl, "v1/models", config.exactBaseUrl);
     headers = {
       "Content-Type": "application/json",
       ...config.apiKey.trim() ? { Authorization: `Bearer ${config.apiKey}` } : {}
@@ -2044,6 +2052,111 @@ async function testConnection(config, options) {
     };
   }
 }
+
+// src/portable.ts
+function readUsage(provider, raw) {
+  if (!raw) return null;
+  if (provider === "gemini") return extractGeminiUsage(raw);
+  const count = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : void 0;
+  const input = count(provider === "anthropic" ? raw.input_tokens : raw.prompt_tokens);
+  const output = count(provider === "anthropic" ? raw.output_tokens : raw.completion_tokens);
+  if (input === void 0 || output === void 0) return null;
+  const cache = extractOpenAICacheTokens(raw);
+  const read = count(cache.cacheReadTokens);
+  const created = count(cache.cacheCreationTokens);
+  return {
+    promptTokens: provider === "anthropic" ? input + (read ?? 0) + (created ?? 0) : input,
+    completionTokens: output,
+    ...read !== void 0 && { cacheReadTokens: read },
+    ...created !== void 0 && { cacheCreationTokens: created }
+  };
+}
+async function chatBuffered(options) {
+  const { config, messages, responseFormat, signal } = options;
+  const provider = detectProvider(config);
+  const started = Date.now();
+  let usage = null;
+  let errorCode;
+  try {
+    if (!hasLLMAuthentication({ ...config, fallbackModels: [] })) throw new LLMError({ code: "missing_key", message: "\u8BF7\u5148\u5728\u8BBE\u7F6E\u4E2D\u914D\u7F6E\u6A21\u578B API Key" });
+    const input = { config, messages, responseFormat, stream: false };
+    const request = provider === "gemini" ? buildGeminiRequest(input) : provider === "anthropic" ? buildAnthropicRequest(input) : buildOpenAIRequest(input);
+    const res = await (options.fetchImpl ?? fetch)(request.url, {
+      method: "POST",
+      headers: request.headers,
+      body: JSON.stringify(request.body),
+      signal
+    });
+    if (!res.ok) throw createHttpLLMError(provider, res.status, "");
+    const data = await res.json();
+    usage = readUsage(provider, provider === "gemini" ? data?.usageMetadata : data?.usage);
+    const parts = provider === "gemini" ? data?.candidates?.[0]?.content?.parts : data?.content;
+    const result = provider === "openai" ? data?.choices?.[0]?.message?.content : Array.isArray(parts) && parts.filter((p) => typeof p?.text === "string" && (provider === "gemini" ? !p.thought : p.type === "text")).map((p) => p.text).join("");
+    if (typeof result !== "string" || !result.trim()) throw new LLMError({ code: "empty_response", message: "\u6A21\u578B\u8FD4\u56DE\u5185\u5BB9\u4E3A\u7A7A" });
+    return result.trim();
+  } catch (error) {
+    errorCode = classifyLLMError(error).code;
+    throw error;
+  } finally {
+    try {
+      await options.onUsage?.({
+        caller: options.caller,
+        provider,
+        model: config.model,
+        usage,
+        durationMs: Math.max(0, Date.now() - started),
+        ok: !errorCode,
+        errorCode,
+        failoverUsed: false
+      });
+    } catch {
+    }
+  }
+}
+function isDeepSeekMediaEndpoint(baseUrl) {
+  try {
+    const host = new URL(baseUrl).hostname;
+    return host === "deepseek.com" || host.endsWith(".deepseek.com");
+  } catch {
+    return false;
+  }
+}
+function buildSpeechRequest(config, text) {
+  const deep = isDeepSeekMediaEndpoint(config.baseUrl);
+  const format = deep ? "wav" : config.format ?? "mp3";
+  const voice = deep ? config.voice === "tide" ? "tide" : "stella" : config.voice || "alloy";
+  const model = deep ? "deepseek-tts" : config.model || "tts-1";
+  const url = appendApiPath(config.baseUrl, deep ? "v1/tools/tts" : "v1/audio/speech", config.exactBaseUrl);
+  const body = deep ? { text: text.trim(), voice_id: voice, format: "wav", filter_markdown: true } : { model, input: text.trim(), voice, response_format: format };
+  return { url, body, format, model, voice };
+}
+function buildTranscriptionRequest(config, audio, fileName, language) {
+  const deep = isDeepSeekMediaEndpoint(config.baseUrl);
+  const form = new FormData();
+  form.append("file", audio, fileName);
+  if (!deep) {
+    form.append("model", config.model || "whisper-1");
+    if (language) form.append("language", language);
+  }
+  return { url: appendApiPath(config.baseUrl, deep ? "v1/tools/asr" : "v1/audio/transcriptions", config.exactBaseUrl), form };
+}
+function patchStreamingWavBytes(bytes) {
+  if (bytes.length < 44) return bytes;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (view.getUint32(0) !== 1380533830 || view.getUint32(8) !== 1463899717) return bytes;
+  const copy = new Uint8Array(bytes);
+  const out = new DataView(copy.buffer);
+  out.setUint32(4, copy.length - 8, true);
+  for (let pos = 12; pos + 8 <= copy.length; ) {
+    if (view.getUint32(pos) === 1684108385) {
+      out.setUint32(pos + 4, copy.length - pos - 8, true);
+      break;
+    }
+    const size = view.getUint32(pos + 4, true);
+    pos += 8 + size + size % 2;
+  }
+  return copy;
+}
 export {
   CONNECTION_TEST_MESSAGES,
   CONNECTION_TEST_TIMEOUT_MS,
@@ -2074,7 +2187,10 @@ export {
   buildGeminiRequest,
   buildOpenAICompatibleMessages,
   buildOpenAIRequest,
+  buildSpeechRequest,
   buildToolResultMessages,
+  buildTranscriptionRequest,
+  chatBuffered,
   chatComplete,
   chatJson,
   classifyLLMError,
@@ -2084,6 +2200,7 @@ export {
   detectPresetIdFromBaseUrl,
   detectProvider,
   detectProviderFromBaseUrl,
+  extractGeminiUsage,
   extractJsonString,
   extractOpenAICacheTokens,
   findProviderPreset,
@@ -2092,6 +2209,7 @@ export {
   hasLLMAuthentication,
   isAbortError,
   isContextLengthError,
+  isDeepSeekMediaEndpoint,
   isRetryableLLMError,
   isVisionDenied,
   isVisionRelatedError,
@@ -2102,6 +2220,7 @@ export {
   parseRemoteModelCapabilities,
   parseRemoteModelList,
   parseRetryAfterMs,
+  patchStreamingWavBytes,
   prefersThinkingDisabledByHeuristic,
   sameConnectionEndpoint,
   streamChat,

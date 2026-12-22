@@ -1,5 +1,6 @@
+import { buildSpeechRequest, buildTranscriptionRequest, patchStreamingWavBytes } from '../portable'
 import { createHash } from 'node:crypto'
-import { allowsKeylessConnection, appendApiPath } from '../detection'
+import { allowsKeylessConnection } from '../detection'
 import { MediaGenerationError } from './image'
 import type {
   SynthesizeSpeechConfig,
@@ -12,35 +13,11 @@ import type {
 
 const DEFAULT_SPEECH_TIMEOUT_MS = 45_000
 
-export function isDeepSeekMediaEndpoint(baseUrl: string): boolean {
-  return baseUrl.toLowerCase().includes('deepseek.com')
-}
+export { isDeepSeekMediaEndpoint } from '../portable'
 
-/**
- * 修复流式 WAV 头部的 0xFFFFFFFF 占位长度（提纯自 SceneSpeak 对 DeepSeek `/v1/tools/tts` 的实战修复）。
- */
 export function patchStreamingWavHeader(buffer: Buffer): Buffer {
-  if (buffer.byteLength < 44) return buffer
-  if (buffer.toString('ascii', 0, 4) !== 'RIFF' || buffer.toString('ascii', 8, 12) !== 'WAVE') {
-    return buffer
-  }
-  const patched = Buffer.from(buffer)
-  patched.writeUInt32LE(patched.byteLength - 8, 4)
-
-  let offset = 12
-  while (offset + 8 <= patched.byteLength) {
-    const chunkId = patched.toString('ascii', offset, offset + 4)
-    if (chunkId === 'data') {
-      patched.writeUInt32LE(patched.byteLength - (offset + 8), offset + 4)
-      break
-    }
-    const chunkSize = patched.readUInt32LE(offset + 4)
-    if (chunkSize === 0xffffffff || offset + 8 + chunkSize > patched.byteLength) {
-      break
-    }
-    offset += 8 + chunkSize + (chunkSize % 2)
-  }
-  return patched
+  const bytes = patchStreamingWavBytes(buffer)
+  return bytes === buffer ? buffer : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length)
 }
 
 export function buildTtsCacheKey(input: {
@@ -67,19 +44,9 @@ export async function synthesizeSpeech(
     throw new MediaGenerationError('请先配置 TTS API Key。')
   }
 
-  const useDeepSeek = isDeepSeekMediaEndpoint(config.baseUrl)
-  const format: 'wav' | 'mp3' = useDeepSeek ? 'wav' : (input.format ?? config.format ?? 'mp3')
-  const voice = useDeepSeek
-    ? (input.voice ?? config.voice) === 'tide' ? 'tide' : 'stella'
-    : (input.voice ?? config.voice ?? 'alloy')
-  const modelName = useDeepSeek ? 'deepseek-tts' : (config.model || 'tts-1')
-
-  const endpoint = useDeepSeek
-    ? appendApiPath(config.baseUrl, 'v1/tools/tts')
-    : appendApiPath(config.baseUrl, 'v1/audio/speech')
-  const body = useDeepSeek
-    ? { text, voice_id: voice, format: 'wav', filter_markdown: true }
-    : { model: modelName, input: text, voice, response_format: format }
+  const { url: endpoint, format, voice, model: modelName, body } = buildSpeechRequest({
+    ...config, voice: input.voice ?? config.voice, format: input.format ?? config.format,
+  }, text)
 
   const fetchImpl = input.fetchImpl ?? fetch
   const bounded = AbortSignal.any([
@@ -130,25 +97,10 @@ export async function transcribeAudio(
     throw new MediaGenerationError('请先配置 STT API Key。')
   }
 
-  const useDeepSeek = isDeepSeekMediaEndpoint(config.baseUrl)
   const isWav = input.mimeType.includes('wav') || (input.fileName ?? '').endsWith('.wav')
   const fileName = isWav ? 'speech.wav' : (input.fileName || 'speech.webm')
-  const form = new FormData()
-  form.append(
-    'file',
-    new Blob([new Uint8Array(input.bytes)], { type: isWav ? 'audio/wav' : (input.mimeType || 'audio/webm') }),
-    fileName,
-  )
-
-  if (!useDeepSeek) {
-    form.append('model', config.model || 'whisper-1')
-    const lang = input.language ?? config.language
-    if (lang) form.append('language', lang)
-  }
-
-  const endpoint = useDeepSeek
-    ? appendApiPath(config.baseUrl, 'v1/tools/asr')
-    : appendApiPath(config.baseUrl, 'v1/audio/transcriptions')
+  const audio = new Blob([new Uint8Array(input.bytes)], { type: isWav ? 'audio/wav' : (input.mimeType || 'audio/webm') })
+  const { url: endpoint, form } = buildTranscriptionRequest(config, audio, fileName, input.language ?? config.language)
 
   const fetchImpl = input.fetchImpl ?? fetch
   const bounded = AbortSignal.any([

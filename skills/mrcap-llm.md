@@ -37,3 +37,7 @@ it('LLM 接入符合 mrcap-llm 安全门禁', () => {
   expect(formatMrcapLlmGateViolations(violations)).toBe('')
 })
 ```
+
+## WebView 接入
+
+网络桥只返回完整 JSON 时，使用主出口 chatBuffered 与 listModels。不要复制三协议请求或把 Key 放在 URL 中。原生音频桥使用 buildSpeechRequest、buildTranscriptionRequest 和 patchStreamingWavBytes，保留宿主的二进制解码。浏览器不要导入依赖 Node 的媒体子出口。

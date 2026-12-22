@@ -17,7 +17,7 @@
 ```json
 {
   "dependencies": {
-    "mrcap-llm": "github:Joshuayang228/mrcap-llm#v0.2.2"
+    "mrcap-llm": "github:Joshuayang228/mrcap-llm#v0.3.0"
   }
 }
 ```
@@ -31,3 +31,9 @@ import { chatJson, streamChat, listModels, testConnection } from 'mrcap-llm'
 ```bash
 npm run verify
 ```
+
+## 浏览器与原生网络桥
+
+主出口的 `chatBuffered` 接收三协议完整 JSON 响应，支持 fetchImpl 和 signal。它只发起一次请求，调用方管理超时，可通过 onUsage 接收用量，缺失时为 null，不提供重试或工具执行。常规服务端仍推荐 chatComplete / chatJson。
+语音使用 `buildSpeechRequest`、`buildTranscriptionRequest` 和 `patchStreamingWavBytes`。宿主负责认证头、原生二进制传输和缓存。Node 端继续使用 mrcap-llm/media。
+当 baseUrl 已指向完整代理前缀，设置 exactBaseUrl 为 true 可禁止自动补版本路径。DeepSeek 语音按域名识别，代理路径包含 deepseek.com 不再切换协议。

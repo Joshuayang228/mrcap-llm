@@ -21,3 +21,5 @@ export * from './json'
 
 // ==================== 设置页配套（连接测试 / 三协议模型发现） ====================
 export * from './discovery'
+
+export * from './portable'
