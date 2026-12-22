@@ -213,6 +213,9 @@ export interface LLMModelFetchInput {
 }
 
 export type LLMModelFetchReason =
+  | 'rate-limit'
+  | 'server'
+  | 'http'
   | 'missing-key'
   | 'auth'
   | 'not-found'

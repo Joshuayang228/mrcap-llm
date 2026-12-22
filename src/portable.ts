@@ -46,7 +46,17 @@ export async function chatBuffered(options: {
     const res = await (options.fetchImpl ?? fetch)(request.url, {
       method: 'POST', headers: request.headers, body: JSON.stringify(request.body), signal,
     })
-    if (!res.ok) throw createHttpLLMError(provider, res.status, '')
+    if (!res.ok) {
+      // 仅用请求错误的正文识别上下文超限，避免回显上游内容或覆盖限流状态。
+      const detail = [400, 422].includes(res.status) ? await res.text().catch(() => '') : ''
+      const failure = createHttpLLMError(provider, res.status, detail)
+      const friendly = classifyLLMError(failure)
+      throw new LLMError({
+        code: failure.code, status: res.status,
+        message: friendly.message === failure.message
+          ? `模型服务返回异常（HTTP ${res.status}）` : friendly.message,
+      })
+    }
     type Part = { text?: unknown; type?: string; thought?: boolean }
     const data = await res.json() as {
       usage?: Record<string, unknown>
@@ -78,13 +88,17 @@ export async function chatBuffered(options: {
   }
 }
 
+export type SpeechProtocol = 'auto' | 'deepseek' | 'openai'
+
 export interface SpeechEndpoint {
+  speechProtocol?: SpeechProtocol
   baseUrl: string
   model: string
   exactBaseUrl?: boolean
 }
 
-export function isDeepSeekMediaEndpoint(baseUrl: string): boolean {
+export function isDeepSeekMediaEndpoint(baseUrl: string, protocol: SpeechProtocol = 'auto'): boolean {
+  if (protocol !== 'auto') return protocol === 'deepseek'
   try {
     const host = new URL(baseUrl).hostname
     return host === 'deepseek.com' || host.endsWith('.deepseek.com')
@@ -95,7 +109,7 @@ export function isDeepSeekMediaEndpoint(baseUrl: string): boolean {
 
 /** 请求参数不包含密钥。宿主可先查缓存，命中时无需网络或认证。 */
 export function buildSpeechRequest(config: SpeechEndpoint & { voice?: string; format?: 'wav' | 'mp3' }, text: string) {
-  const deep = isDeepSeekMediaEndpoint(config.baseUrl)
+  const deep = isDeepSeekMediaEndpoint(config.baseUrl, config.speechProtocol)
   const format = deep ? 'wav' : (config.format ?? 'mp3')
   const voice = deep ? config.voice === 'tide' ? 'tide' : 'stella' : config.voice || 'alloy'
   const model = deep ? 'deepseek-tts' : config.model || 'tts-1'
@@ -106,7 +120,7 @@ export function buildSpeechRequest(config: SpeechEndpoint & { voice?: string; fo
 }
 
 export function buildTranscriptionRequest(config: SpeechEndpoint, audio: Blob, fileName: string, language?: string) {
-  const deep = isDeepSeekMediaEndpoint(config.baseUrl)
+  const deep = isDeepSeekMediaEndpoint(config.baseUrl, config.speechProtocol)
   const form = new FormData()
   form.append('file', audio, fileName)
   if (!deep) {

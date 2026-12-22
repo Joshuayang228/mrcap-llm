@@ -8,10 +8,14 @@ import type { ChatJsonOptions, ChatMessage, SafeParseSchema } from './types'
  * 背景：即便开启 json_object 模式，模型仍可能用 ```json ... ``` 包裹或在首尾附加寒暄解释。
  * 设计意图：优先提取代码块内 JSON，其次按最外层成对 `{...}` 或 `[...]` 截取，兼容对象与数组。
  */
-export function extractJsonString(raw: string): string {
+export function extractJsonString(raw: string, expected?: 'object'): string {
   const trimmed = raw.trim()
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)
-  const source = fenced?.[1]?.trim() || trimmed
+  const content = fenced?.[1]?.trim() || trimmed
+  // 只在对象场景跳过引用标记，保留真正的数组供 Schema 校验。
+  const source = expected === 'object'
+    ? content.replace(/^[^[{]*(?:\[(?:注|备注|说明|\d+)\]\s*(?:[:：]\s*)?)+(?=\{)/u, '')
+    : content
   const start = source.search(/[\[{]/)
   if (start < 0) return source
 
@@ -68,7 +72,7 @@ export async function chatJson<T = unknown>(options: ChatJsonOptions<T>): Promis
       responseFormat: { type: 'json_object' },
     })
 
-    const extracted = extractJsonString(raw)
+    const extracted = extractJsonString(raw, 'object')
     let parsed: unknown
     try {
       parsed = JSON.parse(extracted)

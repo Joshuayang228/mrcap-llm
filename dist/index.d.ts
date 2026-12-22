@@ -205,7 +205,7 @@ interface LLMModelFetchInput {
     baseUrl: string;
     provider?: LLMProvider;
 }
-type LLMModelFetchReason = 'missing-key' | 'auth' | 'not-found' | 'unsupported' | 'timeout' | 'network' | 'invalid-response';
+type LLMModelFetchReason = 'rate-limit' | 'server' | 'http' | 'missing-key' | 'auth' | 'not-found' | 'unsupported' | 'timeout' | 'network' | 'invalid-response';
 interface ModelCapability {
     contextWindow?: number;
     maxOutputTokens?: number;
@@ -501,7 +501,7 @@ declare function extractGeminiUsage(raw: Record<string, unknown>): LLMUsage | nu
  * 背景：即便开启 json_object 模式，模型仍可能用 ```json ... ``` 包裹或在首尾附加寒暄解释。
  * 设计意图：优先提取代码块内 JSON，其次按最外层成对 `{...}` 或 `[...]` 截取，兼容对象与数组。
  */
-declare function extractJsonString(raw: string): string;
+declare function extractJsonString(raw: string, expected?: 'object'): string;
 /**
  * 结构化 JSON 调用入口。
  *
@@ -562,6 +562,7 @@ declare function parseRemoteModelCapabilities(payload: unknown): Record<string, 
  * 拉取当前连接下的可用模型清单（支持 OpenAI Compatible / Anthropic / Gemini 三协议）。
  */
 declare function listModels(config: Pick<LLMConfig, 'baseUrl' | 'apiKey' | 'provider' | 'exactBaseUrl'>, options?: {
+    anthropicBearer?: boolean;
     fetchImpl?: typeof fetch;
     timeoutMs?: number;
     signal?: AbortSignal;
@@ -585,12 +586,14 @@ declare function chatBuffered(options: {
     caller?: string;
     onUsage?: (report: LLMUsageReport) => void | Promise<void>;
 }): Promise<string>;
+type SpeechProtocol = 'auto' | 'deepseek' | 'openai';
 interface SpeechEndpoint {
+    speechProtocol?: SpeechProtocol;
     baseUrl: string;
     model: string;
     exactBaseUrl?: boolean;
 }
-declare function isDeepSeekMediaEndpoint(baseUrl: string): boolean;
+declare function isDeepSeekMediaEndpoint(baseUrl: string, protocol?: SpeechProtocol): boolean;
 /** 请求参数不包含密钥。宿主可先查缓存，命中时无需网络或认证。 */
 declare function buildSpeechRequest(config: SpeechEndpoint & {
     voice?: string;
@@ -627,4 +630,4 @@ declare function buildTranscriptionRequest(config: SpeechEndpoint, audio: Blob, 
 /** 流式 WAV 长度占位在落盘前修正。只改副本，支持子视图与带奇数字节填充的扩展块。 */
 declare function patchStreamingWavBytes(bytes: Uint8Array): Uint8Array;
 
-export { type BuiltProviderRequest, CONNECTION_TEST_MESSAGES, CONNECTION_TEST_TIMEOUT_MS, type ChatCompleteOptions, type ChatImageAttachment, type ChatJsonOptions, type ChatMessage, DEFAULT_MAX_CONTEXT_TOKENS, type FallbackModelConfig, type LLMConfig, type LLMConnectionTestInput, type LLMConnectionTestResult, LLMError, type LLMErrorCode, type LLMModelFetchInput, type LLMModelFetchReason, type LLMModelFetchResult, type LLMProvider, type LLMRetryPolicy, type LLMStreamEvent, type LLMThinkingOption, type LLMUsage, type LLMUsageReport, MAX_RETRY_AFTER_MS, MIN_EFFECTIVE_CONTEXT_TOKENS, MODEL_CONTEXT_WINDOWS, MODEL_FETCH_MESSAGES, MODEL_FETCH_TIMEOUT_MS, type ModelCapability, OUTPUT_RESERVE_TOKENS, PROVIDER_DETECTION_RULES, PROVIDER_PRESETS, PROVIDER_PRESET_GROUPS, PROVIDER_PRESET_GROUP_ORDER, type ProviderPreset, type ProviderPresetGroup, QUICK_PROVIDER_ENTRIES, type ResolvedLLMProvider, type ResponseFormat, SEQUENTIAL_FAILOVER_POLICY, STREAM_CONNECT_TIMEOUT_MS, STREAM_IDLE_TIMEOUT_MS, type SafeParseSchema, type SpeechEndpoint, type StreamChatOptions, type StreamChatResult, THINKING_DISABLE_BASE_URL_PATTERNS, THINKING_DISABLE_MODEL_MARKERS, type ThinkingBlock, type ThinkingCapabilityEntry, type ThinkingDisableSupport, type ToolCall, type ToolDefinition, type ToolResult, VISION_RELATED_ERROR_MARKERS, allowsKeylessConnection, appendApiPath, appendExamplesToDescription, buildAnthropicRequest, buildFallbackConfig, buildGeminiRequest, buildOpenAICompatibleMessages, buildOpenAIRequest, buildSpeechRequest, buildToolResultMessages, buildTranscriptionRequest, chatBuffered, chatComplete, chatJson, classifyLLMError, clearStreamOptionsDenyCache, clearVisionDenyCache, createHttpLLMError, detectPresetIdFromBaseUrl, detectProvider, detectProviderFromBaseUrl, extractGeminiUsage, extractJsonString, extractOpenAICacheTokens, findProviderPreset, getEffectiveContextWindow, hasImages, hasLLMAuthentication, isAbortError, isContextLengthError, isDeepSeekMediaEndpoint, isRetryableLLMError, isVisionDenied, isVisionRelatedError, listModels, markVisionDenied, maskSecret, normalizeBaseUrl, parseRemoteModelCapabilities, parseRemoteModelList, parseRetryAfterMs, patchStreamingWavBytes, prefersThinkingDisabledByHeuristic, sameConnectionEndpoint, streamChat, testConnection, thinkingCapabilityKey, toOpenAITool, validateConnectionTestInput, validateModelFetchInput };
+export { type BuiltProviderRequest, CONNECTION_TEST_MESSAGES, CONNECTION_TEST_TIMEOUT_MS, type ChatCompleteOptions, type ChatImageAttachment, type ChatJsonOptions, type ChatMessage, DEFAULT_MAX_CONTEXT_TOKENS, type FallbackModelConfig, type LLMConfig, type LLMConnectionTestInput, type LLMConnectionTestResult, LLMError, type LLMErrorCode, type LLMModelFetchInput, type LLMModelFetchReason, type LLMModelFetchResult, type LLMProvider, type LLMRetryPolicy, type LLMStreamEvent, type LLMThinkingOption, type LLMUsage, type LLMUsageReport, MAX_RETRY_AFTER_MS, MIN_EFFECTIVE_CONTEXT_TOKENS, MODEL_CONTEXT_WINDOWS, MODEL_FETCH_MESSAGES, MODEL_FETCH_TIMEOUT_MS, type ModelCapability, OUTPUT_RESERVE_TOKENS, PROVIDER_DETECTION_RULES, PROVIDER_PRESETS, PROVIDER_PRESET_GROUPS, PROVIDER_PRESET_GROUP_ORDER, type ProviderPreset, type ProviderPresetGroup, QUICK_PROVIDER_ENTRIES, type ResolvedLLMProvider, type ResponseFormat, SEQUENTIAL_FAILOVER_POLICY, STREAM_CONNECT_TIMEOUT_MS, STREAM_IDLE_TIMEOUT_MS, type SafeParseSchema, type SpeechEndpoint, type SpeechProtocol, type StreamChatOptions, type StreamChatResult, THINKING_DISABLE_BASE_URL_PATTERNS, THINKING_DISABLE_MODEL_MARKERS, type ThinkingBlock, type ThinkingCapabilityEntry, type ThinkingDisableSupport, type ToolCall, type ToolDefinition, type ToolResult, VISION_RELATED_ERROR_MARKERS, allowsKeylessConnection, appendApiPath, appendExamplesToDescription, buildAnthropicRequest, buildFallbackConfig, buildGeminiRequest, buildOpenAICompatibleMessages, buildOpenAIRequest, buildSpeechRequest, buildToolResultMessages, buildTranscriptionRequest, chatBuffered, chatComplete, chatJson, classifyLLMError, clearStreamOptionsDenyCache, clearVisionDenyCache, createHttpLLMError, detectPresetIdFromBaseUrl, detectProvider, detectProviderFromBaseUrl, extractGeminiUsage, extractJsonString, extractOpenAICacheTokens, findProviderPreset, getEffectiveContextWindow, hasImages, hasLLMAuthentication, isAbortError, isContextLengthError, isDeepSeekMediaEndpoint, isRetryableLLMError, isVisionDenied, isVisionRelatedError, listModels, markVisionDenied, maskSecret, normalizeBaseUrl, parseRemoteModelCapabilities, parseRemoteModelList, parseRetryAfterMs, patchStreamingWavBytes, prefersThinkingDisabledByHeuristic, sameConnectionEndpoint, streamChat, testConnection, thinkingCapabilityKey, toOpenAITool, validateConnectionTestInput, validateModelFetchInput };

@@ -373,6 +373,19 @@ describe('三协议 SSE 流式引擎、重试、Failover 与 Vision 降级', () 
 })
 
 describe('chatJson 结构化输出与自动纠错', () => {
+  it('带前言和注释的对象一次解析成功', async () => {
+    const content = '结果 [注]：[1] {"score":95}'
+    const event = JSON.stringify({ choices: [{ delta: { content } }] })
+    const fetchImpl = vi.fn(async () => makeSseResponse(['data: ' + event + '\n', 'data: [DONE]\n']))
+    const data = await chatJson({
+      config: { baseUrl: 'https://example.org/v1', apiKey: 'test-key', model: 'demo' },
+      messages: [{ role: 'user', content: '打分' }],
+      fetchImpl,
+    })
+    expect(data).toEqual({ score: 95 })
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
   it('extractJsonString 兼容代码块与前后解释文本', () => {
     expect(extractJsonString('好的，结果如下：\n```json\n{"a":1}\n```\n完成')).toBe('{"a":1}')
     expect(extractJsonString('前文 [{"id":1}] 后文')).toBe('[{"id":1}]')

@@ -7,6 +7,9 @@
  */
 type LLMProvider = 'auto' | 'openai' | 'anthropic' | 'gemini';
 
+type SpeechProtocol = 'auto' | 'deepseek' | 'openai';
+declare function isDeepSeekMediaEndpoint(baseUrl: string, protocol?: SpeechProtocol): boolean;
+
 type ImageAspectRatio = '1:1' | '3:4' | '4:3' | '16:9' | '9:16';
 type SupportedImageMime = 'image/png' | 'image/jpeg' | 'image/webp';
 interface GeneratedImageBytes {
@@ -30,6 +33,7 @@ interface GenerateImageOptions {
     fetchImpl?: typeof fetch;
 }
 interface SynthesizeSpeechConfig extends MediaConnectionConfig {
+    speechProtocol?: SpeechProtocol;
     voice?: string;
     format?: 'mp3' | 'wav';
 }
@@ -48,6 +52,7 @@ interface SynthesizeSpeechResult {
     voice: string;
 }
 interface TranscribeAudioConfig extends MediaConnectionConfig {
+    speechProtocol?: SpeechProtocol;
     language?: string;
 }
 interface TranscribeAudioInput {
@@ -76,8 +81,6 @@ declare function inspectImageBytes(bytes: Buffer): GeneratedImageBytes;
  * 统一生图原语（适配 OpenAI Images / Edits 垫图降级与 Gemini inlineData 协议）。
  */
 declare function generateImage(config: MediaConnectionConfig, prompt: string, options?: GenerateImageOptions): Promise<GeneratedImageBytes>;
-
-declare function isDeepSeekMediaEndpoint(baseUrl: string): boolean;
 
 declare function patchStreamingWavHeader(buffer: Buffer): Buffer;
 declare function buildTtsCacheKey(input: {

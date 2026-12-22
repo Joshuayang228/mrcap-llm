@@ -17,7 +17,7 @@
 ```json
 {
   "dependencies": {
-    "mrcap-llm": "github:Joshuayang228/mrcap-llm#v0.3.0"
+    "mrcap-llm": "github:Joshuayang228/mrcap-llm#v0.3.1"
   }
 }
 ```
@@ -33,6 +33,9 @@ npm run verify
 ```
 
 ## 浏览器与原生网络桥
+
+语音配置的 `speechProtocol` 可选 `auto`（默认）、`deepseek` 或 `openai`。自建网关支持 DeepSeek 工具接口时，合成与转写可分别指定。需要同时发送 Bearer 和 x-api-key 的 Anthropic 代理可在 listModels 第二参数设置 anthropicBearer 为 true。Gemini 仅使用请求头传递密钥。
+对象输出可用 `extractJsonString(text, 'object')` 跳过前置的 [注] 或 [1]。升级前后的协议样本见 tests/compatibility.test.ts。
 
 主出口的 `chatBuffered` 接收三协议完整 JSON 响应，支持 fetchImpl 和 signal。它只发起一次请求，调用方管理超时，可通过 onUsage 接收用量，缺失时为 null，不提供重试或工具执行。常规服务端仍推荐 chatComplete / chatJson。
 语音使用 `buildSpeechRequest`、`buildTranscriptionRequest` 和 `patchStreamingWavBytes`。宿主负责认证头、原生二进制传输和缓存。Node 端继续使用 mrcap-llm/media。

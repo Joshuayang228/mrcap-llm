@@ -186,7 +186,9 @@ export function parseRemoteModelCapabilities(payload: unknown): Record<string, M
 function classifyHttpStatus(status: number): { error: string; reason: LLMModelFetchReason; retryable: boolean } {
   if (status === 401 || status === 403) return { error: MODEL_FETCH_MESSAGES.auth, reason: 'auth', retryable: true }
   if (status === 404 || status === 405) return { error: MODEL_FETCH_MESSAGES.notFound, reason: 'not-found', retryable: false }
-  return { error: MODEL_FETCH_MESSAGES.network, reason: 'network', retryable: true }
+  if (status === 429) return { error: '获取模型列表过于频繁（HTTP 429），请稍后重试。', reason: 'rate-limit', retryable: true }
+  if (status >= 500) return { error: `模型服务暂时不可用（HTTP ${status}）。`, reason: 'server', retryable: true }
+  return { error: `获取模型列表失败（HTTP ${status}）。`, reason: 'http', retryable: status === 408 }
 }
 
 /**
@@ -194,7 +196,7 @@ function classifyHttpStatus(status: number): { error: string; reason: LLMModelFe
  */
 export async function listModels(
   config: Pick<LLMConfig, 'baseUrl' | 'apiKey' | 'provider' | 'exactBaseUrl'>,
-  options?: { fetchImpl?: typeof fetch; timeoutMs?: number; signal?: AbortSignal },
+  options?: { anthropicBearer?: boolean; fetchImpl?: typeof fetch; timeoutMs?: number; signal?: AbortSignal },
 ): Promise<LLMModelFetchResult> {
   if (!config.baseUrl.trim()) {
     return { ok: false, error: MODEL_FETCH_MESSAGES.missingBaseUrl, reason: 'network', retryable: false }
@@ -210,20 +212,18 @@ export async function listModels(
   if (provider === 'gemini') {
     url = appendApiPath(config.baseUrl, 'v1beta/models', config.exactBaseUrl)
     headers = {
-      'Content-Type': 'application/json',
       'x-goog-api-key': config.apiKey,
     }
   } else if (provider === 'anthropic') {
     url = appendApiPath(config.baseUrl, 'v1/models', config.exactBaseUrl)
     headers = {
-      'Content-Type': 'application/json',
+      ...(options?.anthropicBearer ? { Authorization: `Bearer ${config.apiKey}` } : {}),
       'x-api-key': config.apiKey,
       'anthropic-version': '2023-06-01',
     }
   } else {
     url = appendApiPath(config.baseUrl, 'v1/models', config.exactBaseUrl)
     headers = {
-      'Content-Type': 'application/json',
       ...(config.apiKey.trim() ? { Authorization: `Bearer ${config.apiKey}` } : {}),
     }
   }

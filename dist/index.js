@@ -1693,10 +1693,11 @@ function extractGeminiUsage(raw) {
 }
 
 // src/json.ts
-function extractJsonString(raw) {
+function extractJsonString(raw, expected) {
   const trimmed = raw.trim();
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const source = fenced?.[1]?.trim() || trimmed;
+  const content = fenced?.[1]?.trim() || trimmed;
+  const source = expected === "object" ? content.replace(/^[^[{]*(?:\[(?:注|备注|说明|\d+)\]\s*(?:[:：]\s*)?)+(?=\{)/u, "") : content;
   const start = source.search(/[\[{]/);
   if (start < 0) return source;
   const stack = [];
@@ -1737,7 +1738,7 @@ async function chatJson(options) {
       messages: workingMessages,
       responseFormat: { type: "json_object" }
     });
-    const extracted = extractJsonString(raw);
+    const extracted = extractJsonString(raw, "object");
     let parsed;
     try {
       parsed = JSON.parse(extracted);
@@ -1952,7 +1953,9 @@ function parseRemoteModelCapabilities(payload) {
 function classifyHttpStatus(status) {
   if (status === 401 || status === 403) return { error: MODEL_FETCH_MESSAGES.auth, reason: "auth", retryable: true };
   if (status === 404 || status === 405) return { error: MODEL_FETCH_MESSAGES.notFound, reason: "not-found", retryable: false };
-  return { error: MODEL_FETCH_MESSAGES.network, reason: "network", retryable: true };
+  if (status === 429) return { error: "\u83B7\u53D6\u6A21\u578B\u5217\u8868\u8FC7\u4E8E\u9891\u7E41\uFF08HTTP 429\uFF09\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002", reason: "rate-limit", retryable: true };
+  if (status >= 500) return { error: `\u6A21\u578B\u670D\u52A1\u6682\u65F6\u4E0D\u53EF\u7528\uFF08HTTP ${status}\uFF09\u3002`, reason: "server", retryable: true };
+  return { error: `\u83B7\u53D6\u6A21\u578B\u5217\u8868\u5931\u8D25\uFF08HTTP ${status}\uFF09\u3002`, reason: "http", retryable: status === 408 };
 }
 async function listModels(config, options) {
   if (!config.baseUrl.trim()) {
@@ -1967,20 +1970,18 @@ async function listModels(config, options) {
   if (provider === "gemini") {
     url = appendApiPath(config.baseUrl, "v1beta/models", config.exactBaseUrl);
     headers = {
-      "Content-Type": "application/json",
       "x-goog-api-key": config.apiKey
     };
   } else if (provider === "anthropic") {
     url = appendApiPath(config.baseUrl, "v1/models", config.exactBaseUrl);
     headers = {
-      "Content-Type": "application/json",
+      ...options?.anthropicBearer ? { Authorization: `Bearer ${config.apiKey}` } : {},
       "x-api-key": config.apiKey,
       "anthropic-version": "2023-06-01"
     };
   } else {
     url = appendApiPath(config.baseUrl, "v1/models", config.exactBaseUrl);
     headers = {
-      "Content-Type": "application/json",
       ...config.apiKey.trim() ? { Authorization: `Bearer ${config.apiKey}` } : {}
     };
   }
@@ -2087,7 +2088,16 @@ async function chatBuffered(options) {
       body: JSON.stringify(request.body),
       signal
     });
-    if (!res.ok) throw createHttpLLMError(provider, res.status, "");
+    if (!res.ok) {
+      const detail = [400, 422].includes(res.status) ? await res.text().catch(() => "") : "";
+      const failure = createHttpLLMError(provider, res.status, detail);
+      const friendly = classifyLLMError(failure);
+      throw new LLMError({
+        code: failure.code,
+        status: res.status,
+        message: friendly.message === failure.message ? `\u6A21\u578B\u670D\u52A1\u8FD4\u56DE\u5F02\u5E38\uFF08HTTP ${res.status}\uFF09` : friendly.message
+      });
+    }
     const data = await res.json();
     usage = readUsage(provider, provider === "gemini" ? data?.usageMetadata : data?.usage);
     const parts = provider === "gemini" ? data?.candidates?.[0]?.content?.parts : data?.content;
@@ -2113,7 +2123,8 @@ async function chatBuffered(options) {
     }
   }
 }
-function isDeepSeekMediaEndpoint(baseUrl) {
+function isDeepSeekMediaEndpoint(baseUrl, protocol = "auto") {
+  if (protocol !== "auto") return protocol === "deepseek";
   try {
     const host = new URL(baseUrl).hostname;
     return host === "deepseek.com" || host.endsWith(".deepseek.com");
@@ -2122,7 +2133,7 @@ function isDeepSeekMediaEndpoint(baseUrl) {
   }
 }
 function buildSpeechRequest(config, text) {
-  const deep = isDeepSeekMediaEndpoint(config.baseUrl);
+  const deep = isDeepSeekMediaEndpoint(config.baseUrl, config.speechProtocol);
   const format = deep ? "wav" : config.format ?? "mp3";
   const voice = deep ? config.voice === "tide" ? "tide" : "stella" : config.voice || "alloy";
   const model = deep ? "deepseek-tts" : config.model || "tts-1";
@@ -2131,7 +2142,7 @@ function buildSpeechRequest(config, text) {
   return { url, body, format, model, voice };
 }
 function buildTranscriptionRequest(config, audio, fileName, language) {
-  const deep = isDeepSeekMediaEndpoint(config.baseUrl);
+  const deep = isDeepSeekMediaEndpoint(config.baseUrl, config.speechProtocol);
   const form = new FormData();
   form.append("file", audio, fileName);
   if (!deep) {

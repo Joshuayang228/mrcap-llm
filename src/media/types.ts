@@ -1,4 +1,5 @@
 import type { LLMProvider } from '../types'
+import type { SpeechProtocol } from '../portable'
 
 export type ImageAspectRatio = '1:1' | '3:4' | '4:3' | '16:9' | '9:16'
 export type SupportedImageMime = 'image/png' | 'image/jpeg' | 'image/webp'
@@ -27,6 +28,7 @@ export interface GenerateImageOptions {
 }
 
 export interface SynthesizeSpeechConfig extends MediaConnectionConfig {
+  speechProtocol?: SpeechProtocol
   voice?: string
   format?: 'mp3' | 'wav'
 }
@@ -48,6 +50,7 @@ export interface SynthesizeSpeechResult {
 }
 
 export interface TranscribeAudioConfig extends MediaConnectionConfig {
+  speechProtocol?: SpeechProtocol
   language?: string
 }
 

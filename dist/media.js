@@ -369,7 +369,8 @@ async function generateImage(config, prompt, options = {}) {
 }
 
 // src/portable.ts
-function isDeepSeekMediaEndpoint(baseUrl) {
+function isDeepSeekMediaEndpoint(baseUrl, protocol = "auto") {
+  if (protocol !== "auto") return protocol === "deepseek";
   try {
     const host = new URL(baseUrl).hostname;
     return host === "deepseek.com" || host.endsWith(".deepseek.com");
@@ -378,7 +379,7 @@ function isDeepSeekMediaEndpoint(baseUrl) {
   }
 }
 function buildSpeechRequest(config, text) {
-  const deep = isDeepSeekMediaEndpoint(config.baseUrl);
+  const deep = isDeepSeekMediaEndpoint(config.baseUrl, config.speechProtocol);
   const format = deep ? "wav" : config.format ?? "mp3";
   const voice = deep ? config.voice === "tide" ? "tide" : "stella" : config.voice || "alloy";
   const model = deep ? "deepseek-tts" : config.model || "tts-1";
@@ -387,7 +388,7 @@ function buildSpeechRequest(config, text) {
   return { url, body, format, model, voice };
 }
 function buildTranscriptionRequest(config, audio, fileName, language) {
-  const deep = isDeepSeekMediaEndpoint(config.baseUrl);
+  const deep = isDeepSeekMediaEndpoint(config.baseUrl, config.speechProtocol);
   const form = new FormData();
   form.append("file", audio, fileName);
   if (!deep) {

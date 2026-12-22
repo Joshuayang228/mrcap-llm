@@ -1,5 +1,9 @@
 # 质量总控
 
+## v0.3.1 消费端兼容性
+
+运行 npm run verify。tests/compatibility.test.ts 覆盖对象引用前缀、数组保留、错误分类与用量事件、列表鉴权和语音协议。tests/llm.test.ts 通过模拟 SSE 校验 chatJson 一次解析成功。消费测试独立安装 tarball。模拟请求不能证明代理支持所有请求头，部署时需验证 Gemini 的 x-goog-api-key 转发。
+
 提交与发版前必须运行 `npm run verify`，按顺序执行：
 
 | 命令 | 检查范围 |
