@@ -6,8 +6,51 @@
  * 关键约束：不包含任何 Electron / React / 数据库专属字段；凭据字段绝不出现在回调日志快照中。
  */
 type LLMProvider = 'auto' | 'openai' | 'anthropic' | 'gemini';
+type ResolvedLLMProvider = Exclude<LLMProvider, 'auto'>;
+interface LLMUsage {
+    promptTokens: number;
+    completionTokens: number;
+    cacheReadTokens?: number;
+    cacheCreationTokens?: number;
+}
+type ServiceVendor = 'DeepSeek' | 'OpenAI' | 'Google' | 'Anthropic' | 'custom';
+interface LLMUsageReport {
+    /** 最终请求的服务商，provider 仍表示协议。 */
+    vendor?: ServiceVendor;
+    caller?: string;
+    provider: ResolvedLLMProvider;
+    model: string;
+    usage: LLMUsage | null;
+    durationMs: number;
+    firstTokenMs?: number;
+    ok: boolean;
+    errorCode?: LLMErrorCode;
+    failoverUsed: boolean;
+}
+type LLMErrorCode = 'missing_key' | 'auth' | 'rate_limit' | 'context_length' | 'vision_unsupported' | 'timeout' | 'network' | 'server' | 'bad_request' | 'empty_response' | 'invalid_json' | 'schema_mismatch' | 'aborted' | 'unknown';
+
+/** 只认官方主机。代理路径和模型名无法证明上游归属，账本也不应暴露地址。 */
+declare function detectServiceVendor(baseUrl: string): ServiceVendor;
 
 type SpeechProtocol = 'auto' | 'deepseek' | 'openai';
+type SpeechUsageReport = Pick<LLMUsageReport, 'caller' | 'durationMs' | 'ok'> & {
+    vendor: ReturnType<typeof detectServiceVendor>;
+    provider: Exclude<SpeechProtocol, 'auto'>;
+    model: string;
+    media: {
+        kind: 'tts';
+        characters: number;
+    } | {
+        kind: 'stt';
+        bytes: number;
+    };
+    usage: null;
+    failoverUsed: false;
+};
+interface SpeechUsageOptions {
+    caller?: string;
+    onUsage?: (report: SpeechUsageReport) => void | Promise<void>;
+}
 declare function isDeepSeekMediaEndpoint(baseUrl: string, protocol?: SpeechProtocol): boolean;
 
 type ImageAspectRatio = '1:1' | '3:4' | '4:3' | '16:9' | '9:16';
@@ -37,7 +80,7 @@ interface SynthesizeSpeechConfig extends MediaConnectionConfig {
     voice?: string;
     format?: 'mp3' | 'wav';
 }
-interface SynthesizeSpeechInput {
+interface SynthesizeSpeechInput extends SpeechUsageOptions {
     text: string;
     voice?: string;
     format?: 'mp3' | 'wav';
@@ -55,7 +98,7 @@ interface TranscribeAudioConfig extends MediaConnectionConfig {
     speechProtocol?: SpeechProtocol;
     language?: string;
 }
-interface TranscribeAudioInput {
+interface TranscribeAudioInput extends SpeechUsageOptions {
     bytes: Buffer;
     mimeType: string;
     fileName?: string;

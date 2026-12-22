@@ -2,6 +2,22 @@
 
 瓶盖先生个人 App 工厂的**零依赖多协议 LLM 接入中台**（MIT 开源），提纯自 OpenMigo 与 SceneSpeak 生产实践。
 
+## 统一用量回调
+
+文本和语音可共用一个观察者。服务商由最终请求的官方域名识别，其他地址返回 custom。provider 仍表示协议。应用负责存储、价格和展示。
+
+```ts
+import { chatComplete, type UsageReport, type LLMConfig } from 'mrcap-llm'
+import { synthesizeSpeech, type SynthesizeSpeechConfig } from 'mrcap-llm/media'
+
+async function demo(config: LLMConfig, voice: SynthesizeSpeechConfig, onUsage: (r: UsageReport) => void) {
+  const text = await chatComplete({ config, messages: [{ role: 'user', content: 'Say hello' }], onUsage })
+  return synthesizeSpeech(voice, { text, caller: 'preview', onUsage })
+}
+```
+
+语音事件的 media 为配音字符数或识别输入字节数，usage 为 null。计数包括失败的远程请求，不等同于扣款。原生桥可在缓存未命中后使用主出口 trackSpeechUsage 包裹传输。使用 media 内置回调时不要重复包裹。
+
 ## 核心能力
 
 - **零第三方运行时依赖**：基于标准 `fetch` 与 `ReadableStream`，兼容 Node 20+、Electron 主进程、Express/Fastify 后端及边缘运行时。
@@ -17,7 +33,7 @@
 ```json
 {
   "dependencies": {
-    "mrcap-llm": "github:Joshuayang228/mrcap-llm#v0.3.1"
+    "mrcap-llm": "github:Joshuayang228/mrcap-llm#v0.4.0"
   }
 }
 ```

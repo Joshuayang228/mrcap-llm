@@ -1,4 +1,17 @@
-import type { LLMConfig, LLMProvider, ResolvedLLMProvider } from './types'
+import type { LLMConfig, LLMProvider, ResolvedLLMProvider, ServiceVendor } from './types'
+
+/** 只认官方主机。代理路径和模型名无法证明上游归属，账本也不应暴露地址。 */
+export function detectServiceVendor(baseUrl: string): ServiceVendor {
+  try {
+    switch (new URL(baseUrl).hostname) {
+      case 'api.deepseek.com': return 'DeepSeek'
+      case 'api.openai.com': return 'OpenAI'
+      case 'generativelanguage.googleapis.com': return 'Google'
+      case 'api.anthropic.com': return 'Anthropic'
+    }
+  } catch { /* 未配置或无效地址也不影响错误上报 */ }
+  return 'custom'
+}
 
 export const PROVIDER_DETECTION_RULES: ReadonlyArray<{ pattern: RegExp; provider: ResolvedLLMProvider }> = [
   // Anthropic 协议也可能由中转或编程套餐的路径指定（如 /anthropic/v1），不能只检查域名。

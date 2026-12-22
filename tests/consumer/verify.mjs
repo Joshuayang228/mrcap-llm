@@ -64,11 +64,15 @@ import {
   chatJson,
   listModels,
   type LLMConfig,
+  type UsageReport,
+  trackSpeechUsage,
 } from 'mrcap-llm'
 import { auditMrcapLlm } from 'mrcap-llm/gate'
 import { buildTtsCacheKey, inspectImageBytes, patchStreamingWavHeader } from 'mrcap-llm/media'
 
 export async function runSmoke() {
+  const log = (_report: UsageReport) => {}
+  await trackSpeechUsage({ baseUrl: 'https://example.org', model: 'demo' }, { kind: 'stt', bytes: 1 }, { onUsage: log }, async () => 'ok')
   const cfg: LLMConfig = {
     baseUrl: 'https://api.openai.com/v1',
     apiKey: 'demo-key',
@@ -138,7 +142,8 @@ export async function runSmoke() {
 
   writeFileSync(
     join(appDir, 'consumer-run.mjs'),
-    `import { PROVIDER_PRESETS, chatJson, listModels } from 'mrcap-llm'
+    `import { PROVIDER_PRESETS, chatJson, listModels, detectServiceVendor, trackSpeechUsage } from 'mrcap-llm'
+if (detectServiceVendor('https://api.deepseek.com') !== 'DeepSeek' || typeof trackSpeechUsage !== 'function') throw Error('usage exports')
 import { auditMrcapLlm } from 'mrcap-llm/gate'
 import { buildTtsCacheKey, inspectImageBytes, patchStreamingWavHeader } from 'mrcap-llm/media'
 

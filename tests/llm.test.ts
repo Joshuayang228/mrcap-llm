@@ -313,7 +313,7 @@ describe('三协议 SSE 流式引擎、重试、Failover 与 Vision 降级', () 
         baseUrl: 'https://api.openai.com/v1',
         apiKey: 'test-key',
         model: 'primary-model',
-        fallbackModels: [{ model: 'backup-model' }],
+        fallbackModels: [{ model: 'backup-model', baseUrl: 'https://api.deepseek.com/v1' }],
       },
       messages: [{ role: 'user', content: 'hi' }],
       retry: false,
@@ -334,6 +334,7 @@ describe('三协议 SSE 流式引擎、重试、Failover 与 Vision 降级', () 
     expect(fbResult.model).toBe('backup-model')
     expect(failoverEvents.some((e) => e.type === 'failover' && e.toModel === 'backup-model')).toBe(true)
     expect(usageReports[0].failoverUsed).toBe(true)
+    expect(usageReports[0].vendor).toBe('DeepSeek')
 
     // 413 上下文超限必须直接抛出，禁止静默切备用模型
     const ptlFetch = vi.fn<typeof fetch>().mockResolvedValue(new Response('context_length_exceeded', { status: 413 }))

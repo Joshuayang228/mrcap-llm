@@ -127,7 +127,11 @@ export interface LLMRetryPolicy {
   maxDelayMs?: number
 }
 
+export type ServiceVendor = 'DeepSeek' | 'OpenAI' | 'Google' | 'Anthropic' | 'custom'
+
 export interface LLMUsageReport {
+  /** 最终请求的服务商，provider 仍表示协议。 */
+  vendor?: ServiceVendor
   caller?: string
   provider: ResolvedLLMProvider
   model: string

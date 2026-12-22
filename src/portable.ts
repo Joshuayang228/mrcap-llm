@@ -1,4 +1,4 @@
-import { appendApiPath, detectProvider, hasLLMAuthentication } from './detection'
+import { appendApiPath, detectProvider, detectServiceVendor, hasLLMAuthentication } from './detection'
 import { buildAnthropicRequest, buildGeminiRequest, buildOpenAIRequest } from './request-builders'
 import { classifyLLMError, createHttpLLMError, LLMError } from './errors'
 import { extractGeminiUsage, extractOpenAICacheTokens } from './stream'
@@ -79,7 +79,7 @@ export async function chatBuffered(options: {
     // 显式白名单，避免将请求正文、响应或密钥送到账本。存储异常不影响模型结果。
     try {
       await options.onUsage?.({
-        caller: options.caller, provider, model: config.model, usage,
+        caller: options.caller, provider, vendor: detectServiceVendor(config.baseUrl), model: config.model, usage,
         durationMs: Math.max(0, Date.now() - started), ok: !errorCode, errorCode, failoverUsed: false,
       })
     } catch {
@@ -89,6 +89,54 @@ export async function chatBuffered(options: {
 }
 
 export type SpeechProtocol = 'auto' | 'deepseek' | 'openai'
+
+function speechModel(model: string, deep: boolean, kind: 'tts' | 'stt') {
+  if (deep) return kind === 'tts' ? 'deepseek-tts' : 'DeepSeek ASR'
+  return model.trim() || (kind === 'tts' ? 'tts-1' : 'whisper-1')
+}
+
+export type SpeechUsageReport = Pick<LLMUsageReport, 'caller' | 'durationMs' | 'ok'> & {
+  vendor: ReturnType<typeof detectServiceVendor>
+  provider: Exclude<SpeechProtocol, 'auto'>
+  model: string
+  media: { kind: 'tts'; characters: number } | { kind: 'stt'; bytes: number }
+  usage: null
+  failoverUsed: false
+}
+export type UsageReport = LLMUsageReport | SpeechUsageReport
+export interface SpeechUsageOptions {
+  caller?: string
+  onUsage?: (report: SpeechUsageReport) => void | Promise<void>
+}
+
+/** 原生桥可在缓存未命中后包裹一次实际请求。只回传计量字段，观察者失败不改变结果。 */
+export async function trackSpeechUsage<T>(
+  config: SpeechEndpoint,
+  input: { kind: 'tts'; text: string } | { kind: 'stt'; bytes: number },
+  options: SpeechUsageOptions,
+  request: () => Promise<T>,
+): Promise<T> {
+  if (!options.onUsage) return request()
+  const deep = isDeepSeekMediaEndpoint(config.baseUrl, config.speechProtocol)
+  const start = Date.now()
+  let ok = false
+  try {
+    const result = await request()
+    ok = true
+    return result
+  } finally {
+    try {
+      const tts = input.kind === 'tts'
+      await options.onUsage({
+        caller: options.caller, vendor: detectServiceVendor(config.baseUrl),
+        provider: deep ? 'deepseek' : 'openai',
+        model: speechModel(config.model, deep, input.kind),
+        media: tts ? { kind: 'tts', characters: Array.from(input.text.trim()).length } : { kind: 'stt', bytes: input.bytes },
+        durationMs: Math.max(0, Date.now() - start), ok, usage: null, failoverUsed: false,
+      })
+    } catch { /* 宿主自行处理持久化失败，不能触发重复付费 */ }
+  }
+}
 
 export interface SpeechEndpoint {
   speechProtocol?: SpeechProtocol
@@ -112,7 +160,7 @@ export function buildSpeechRequest(config: SpeechEndpoint & { voice?: string; fo
   const deep = isDeepSeekMediaEndpoint(config.baseUrl, config.speechProtocol)
   const format = deep ? 'wav' : (config.format ?? 'mp3')
   const voice = deep ? config.voice === 'tide' ? 'tide' : 'stella' : config.voice || 'alloy'
-  const model = deep ? 'deepseek-tts' : config.model || 'tts-1'
+  const model = speechModel(config.model, deep, 'tts')
   const url = appendApiPath(config.baseUrl, deep ? 'v1/tools/tts' : 'v1/audio/speech', config.exactBaseUrl)
   const body = deep ? { text: text.trim(), voice_id: voice, format: 'wav', filter_markdown: true }
     : { model, input: text.trim(), voice, response_format: format }
@@ -124,7 +172,7 @@ export function buildTranscriptionRequest(config: SpeechEndpoint, audio: Blob, f
   const form = new FormData()
   form.append('file', audio, fileName)
   if (!deep) {
-    form.append('model', config.model || 'whisper-1')
+    form.append('model', speechModel(config.model, deep, 'stt'))
     if (language) form.append('language', language)
   }
   return { url: appendApiPath(config.baseUrl, deep ? 'v1/tools/asr' : 'v1/audio/transcriptions', config.exactBaseUrl), form }

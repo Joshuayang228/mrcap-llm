@@ -1,4 +1,4 @@
-import { detectProvider, hasLLMAuthentication } from './detection'
+import { detectProvider, detectServiceVendor, hasLLMAuthentication } from './detection'
 import {
   classifyLLMError,
   createHttpLLMError,
@@ -755,7 +755,7 @@ async function* runChat(
   const report = (event: Parameters<NonNullable<StreamChatOptions['onUsage']>>[0]) => {
     try {
       reported = true
-      void Promise.resolve(options.onUsage?.(event)).catch(() => {})
+      void Promise.resolve(options.onUsage?.({ ...event, vendor: detectServiceVendor(lastAttemptedConfig.baseUrl) })).catch(() => {})
     } catch {
       // 同步上报失败同样隔离。
     }

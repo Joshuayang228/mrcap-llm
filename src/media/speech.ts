@@ -1,4 +1,4 @@
-import { buildSpeechRequest, buildTranscriptionRequest, patchStreamingWavBytes } from '../portable'
+import { buildSpeechRequest, buildTranscriptionRequest, patchStreamingWavBytes, trackSpeechUsage } from '../portable'
 import { createHash } from 'node:crypto'
 import { allowsKeylessConnection } from '../detection'
 import { MediaGenerationError } from './image'
@@ -57,29 +57,31 @@ export async function synthesizeSpeech(
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (config.apiKey?.trim()) headers.Authorization = `Bearer ${config.apiKey.trim()}`
 
-  const res = await fetchImpl(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-    signal: bounded,
+  return trackSpeechUsage(config, { kind: 'tts', text }, input, async () => {
+    const res = await fetchImpl(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: bounded,
+    })
+    if (!res.ok) {
+      throw new MediaGenerationError(`TTS 语音合成失败（HTTP ${res.status}）。`)
+    }
+
+    const rawBytes = Buffer.from(await res.arrayBuffer())
+    if (!rawBytes.byteLength) {
+      throw new MediaGenerationError('TTS 服务返回空音频数据。')
+    }
+    const bytes = format === 'wav' ? patchStreamingWavHeader(rawBytes) : rawBytes
+
+    return {
+      bytes,
+      format,
+      mimeType: format === 'wav' ? 'audio/wav' : 'audio/mpeg',
+      cacheKey: buildTtsCacheKey({ text, model: modelName, voice, format }),
+      voice,
+    }
   })
-  if (!res.ok) {
-    throw new MediaGenerationError(`TTS 语音合成失败（HTTP ${res.status}）。`)
-  }
-
-  const rawBytes = Buffer.from(await res.arrayBuffer())
-  if (!rawBytes.byteLength) {
-    throw new MediaGenerationError('TTS 服务返回空音频数据。')
-  }
-  const bytes = format === 'wav' ? patchStreamingWavHeader(rawBytes) : rawBytes
-
-  return {
-    bytes,
-    format,
-    mimeType: format === 'wav' ? 'audio/wav' : 'audio/mpeg',
-    cacheKey: buildTtsCacheKey({ text, model: modelName, voice, format }),
-    voice,
-  }
 }
 
 /**
@@ -111,14 +113,16 @@ export async function transcribeAudio(
   const headers: Record<string, string> = {}
   if (config.apiKey?.trim()) headers.Authorization = `Bearer ${config.apiKey.trim()}`
 
-  const res = await fetchImpl(endpoint, { method: 'POST', headers, body: form, signal: bounded })
-  if (!res.ok) {
-    throw new MediaGenerationError(`STT 语音识别失败（HTTP ${res.status}）。`)
-  }
-  const payload = (await res.json()) as { text?: string }
-  const text = payload.text?.trim() ?? ''
-  if (!text) {
-    throw new MediaGenerationError('未能识别出有效语音内容。')
-  }
-  return { text }
+  return trackSpeechUsage(config, { kind: 'stt', bytes: input.bytes.byteLength }, input, async () => {
+    const res = await fetchImpl(endpoint, { method: 'POST', headers, body: form, signal: bounded })
+    if (!res.ok) {
+      throw new MediaGenerationError(`STT 语音识别失败（HTTP ${res.status}）。`)
+    }
+    const payload = (await res.json()) as { text?: string }
+    const text = payload.text?.trim() ?? ''
+    if (!text) {
+      throw new MediaGenerationError('未能识别出有效语音内容。')
+    }
+    return { text }
+  })
 }

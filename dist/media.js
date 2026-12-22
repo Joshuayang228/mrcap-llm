@@ -1,4 +1,20 @@
 // src/detection.ts
+function detectServiceVendor(baseUrl) {
+  try {
+    switch (new URL(baseUrl).hostname) {
+      case "api.deepseek.com":
+        return "DeepSeek";
+      case "api.openai.com":
+        return "OpenAI";
+      case "generativelanguage.googleapis.com":
+        return "Google";
+      case "api.anthropic.com":
+        return "Anthropic";
+    }
+  } catch {
+  }
+  return "custom";
+}
 var PROVIDER_DETECTION_RULES = [
   // Anthropic 协议也可能由中转或编程套餐的路径指定（如 /anthropic/v1），不能只检查域名。
   { pattern: /anthropic\.com|claude\.ai|\/anthropic(?:\/|$)/i, provider: "anthropic" },
@@ -369,6 +385,37 @@ async function generateImage(config, prompt, options = {}) {
 }
 
 // src/portable.ts
+function speechModel(model, deep, kind) {
+  if (deep) return kind === "tts" ? "deepseek-tts" : "DeepSeek ASR";
+  return model.trim() || (kind === "tts" ? "tts-1" : "whisper-1");
+}
+async function trackSpeechUsage(config, input, options, request) {
+  if (!options.onUsage) return request();
+  const deep = isDeepSeekMediaEndpoint(config.baseUrl, config.speechProtocol);
+  const start = Date.now();
+  let ok = false;
+  try {
+    const result = await request();
+    ok = true;
+    return result;
+  } finally {
+    try {
+      const tts = input.kind === "tts";
+      await options.onUsage({
+        caller: options.caller,
+        vendor: detectServiceVendor(config.baseUrl),
+        provider: deep ? "deepseek" : "openai",
+        model: speechModel(config.model, deep, input.kind),
+        media: tts ? { kind: "tts", characters: Array.from(input.text.trim()).length } : { kind: "stt", bytes: input.bytes },
+        durationMs: Math.max(0, Date.now() - start),
+        ok,
+        usage: null,
+        failoverUsed: false
+      });
+    } catch {
+    }
+  }
+}
 function isDeepSeekMediaEndpoint(baseUrl, protocol = "auto") {
   if (protocol !== "auto") return protocol === "deepseek";
   try {
@@ -382,7 +429,7 @@ function buildSpeechRequest(config, text) {
   const deep = isDeepSeekMediaEndpoint(config.baseUrl, config.speechProtocol);
   const format = deep ? "wav" : config.format ?? "mp3";
   const voice = deep ? config.voice === "tide" ? "tide" : "stella" : config.voice || "alloy";
-  const model = deep ? "deepseek-tts" : config.model || "tts-1";
+  const model = speechModel(config.model, deep, "tts");
   const url = appendApiPath(config.baseUrl, deep ? "v1/tools/tts" : "v1/audio/speech", config.exactBaseUrl);
   const body = deep ? { text: text.trim(), voice_id: voice, format: "wav", filter_markdown: true } : { model, input: text.trim(), voice, response_format: format };
   return { url, body, format, model, voice };
@@ -392,7 +439,7 @@ function buildTranscriptionRequest(config, audio, fileName, language) {
   const form = new FormData();
   form.append("file", audio, fileName);
   if (!deep) {
-    form.append("model", config.model || "whisper-1");
+    form.append("model", speechModel(config.model, deep, "stt"));
     if (language) form.append("language", language);
   }
   return { url: appendApiPath(config.baseUrl, deep ? "v1/tools/asr" : "v1/audio/transcriptions", config.exactBaseUrl), form };
@@ -445,27 +492,29 @@ async function synthesizeSpeech(config, input) {
   ]);
   const headers = { "Content-Type": "application/json" };
   if (config.apiKey?.trim()) headers.Authorization = `Bearer ${config.apiKey.trim()}`;
-  const res = await fetchImpl(endpoint, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-    signal: bounded
+  return trackSpeechUsage(config, { kind: "tts", text }, input, async () => {
+    const res = await fetchImpl(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: bounded
+    });
+    if (!res.ok) {
+      throw new MediaGenerationError(`TTS \u8BED\u97F3\u5408\u6210\u5931\u8D25\uFF08HTTP ${res.status}\uFF09\u3002`);
+    }
+    const rawBytes = Buffer.from(await res.arrayBuffer());
+    if (!rawBytes.byteLength) {
+      throw new MediaGenerationError("TTS \u670D\u52A1\u8FD4\u56DE\u7A7A\u97F3\u9891\u6570\u636E\u3002");
+    }
+    const bytes = format === "wav" ? patchStreamingWavHeader(rawBytes) : rawBytes;
+    return {
+      bytes,
+      format,
+      mimeType: format === "wav" ? "audio/wav" : "audio/mpeg",
+      cacheKey: buildTtsCacheKey({ text, model: modelName, voice, format }),
+      voice
+    };
   });
-  if (!res.ok) {
-    throw new MediaGenerationError(`TTS \u8BED\u97F3\u5408\u6210\u5931\u8D25\uFF08HTTP ${res.status}\uFF09\u3002`);
-  }
-  const rawBytes = Buffer.from(await res.arrayBuffer());
-  if (!rawBytes.byteLength) {
-    throw new MediaGenerationError("TTS \u670D\u52A1\u8FD4\u56DE\u7A7A\u97F3\u9891\u6570\u636E\u3002");
-  }
-  const bytes = format === "wav" ? patchStreamingWavHeader(rawBytes) : rawBytes;
-  return {
-    bytes,
-    format,
-    mimeType: format === "wav" ? "audio/wav" : "audio/mpeg",
-    cacheKey: buildTtsCacheKey({ text, model: modelName, voice, format }),
-    voice
-  };
 }
 async function transcribeAudio(config, input) {
   if (!input.bytes || input.bytes.byteLength === 0) {
@@ -486,16 +535,18 @@ async function transcribeAudio(config, input) {
   ]);
   const headers = {};
   if (config.apiKey?.trim()) headers.Authorization = `Bearer ${config.apiKey.trim()}`;
-  const res = await fetchImpl(endpoint, { method: "POST", headers, body: form, signal: bounded });
-  if (!res.ok) {
-    throw new MediaGenerationError(`STT \u8BED\u97F3\u8BC6\u522B\u5931\u8D25\uFF08HTTP ${res.status}\uFF09\u3002`);
-  }
-  const payload = await res.json();
-  const text = payload.text?.trim() ?? "";
-  if (!text) {
-    throw new MediaGenerationError("\u672A\u80FD\u8BC6\u522B\u51FA\u6709\u6548\u8BED\u97F3\u5185\u5BB9\u3002");
-  }
-  return { text };
+  return trackSpeechUsage(config, { kind: "stt", bytes: input.bytes.byteLength }, input, async () => {
+    const res = await fetchImpl(endpoint, { method: "POST", headers, body: form, signal: bounded });
+    if (!res.ok) {
+      throw new MediaGenerationError(`STT \u8BED\u97F3\u8BC6\u522B\u5931\u8D25\uFF08HTTP ${res.status}\uFF09\u3002`);
+    }
+    const payload = await res.json();
+    const text = payload.text?.trim() ?? "";
+    if (!text) {
+      throw new MediaGenerationError("\u672A\u80FD\u8BC6\u522B\u51FA\u6709\u6548\u8BED\u97F3\u5185\u5BB9\u3002");
+    }
+    return { text };
+  });
 }
 export {
   MAX_GENERATED_IMAGE_BYTES,

@@ -238,6 +238,22 @@ function findProviderPreset(providerId) {
 }
 
 // src/detection.ts
+function detectServiceVendor(baseUrl) {
+  try {
+    switch (new URL(baseUrl).hostname) {
+      case "api.deepseek.com":
+        return "DeepSeek";
+      case "api.openai.com":
+        return "OpenAI";
+      case "generativelanguage.googleapis.com":
+        return "Google";
+      case "api.anthropic.com":
+        return "Anthropic";
+    }
+  } catch {
+  }
+  return "custom";
+}
 var PROVIDER_DETECTION_RULES = [
   // Anthropic 协议也可能由中转或编程套餐的路径指定（如 /anthropic/v1），不能只检查域名。
   { pattern: /anthropic\.com|claude\.ai|\/anthropic(?:\/|$)/i, provider: "anthropic" },
@@ -1521,7 +1537,7 @@ async function* runChat(options, requireText) {
   const report = (event) => {
     try {
       reported = true;
-      void Promise.resolve(options.onUsage?.(event)).catch(() => {
+      void Promise.resolve(options.onUsage?.({ ...event, vendor: detectServiceVendor(lastAttemptedConfig.baseUrl) })).catch(() => {
       });
     } catch {
     }
@@ -2112,11 +2128,43 @@ async function chatBuffered(options) {
       await options.onUsage?.({
         caller: options.caller,
         provider,
+        vendor: detectServiceVendor(config.baseUrl),
         model: config.model,
         usage,
         durationMs: Math.max(0, Date.now() - started),
         ok: !errorCode,
         errorCode,
+        failoverUsed: false
+      });
+    } catch {
+    }
+  }
+}
+function speechModel(model, deep, kind) {
+  if (deep) return kind === "tts" ? "deepseek-tts" : "DeepSeek ASR";
+  return model.trim() || (kind === "tts" ? "tts-1" : "whisper-1");
+}
+async function trackSpeechUsage(config, input, options, request) {
+  if (!options.onUsage) return request();
+  const deep = isDeepSeekMediaEndpoint(config.baseUrl, config.speechProtocol);
+  const start = Date.now();
+  let ok = false;
+  try {
+    const result = await request();
+    ok = true;
+    return result;
+  } finally {
+    try {
+      const tts = input.kind === "tts";
+      await options.onUsage({
+        caller: options.caller,
+        vendor: detectServiceVendor(config.baseUrl),
+        provider: deep ? "deepseek" : "openai",
+        model: speechModel(config.model, deep, input.kind),
+        media: tts ? { kind: "tts", characters: Array.from(input.text.trim()).length } : { kind: "stt", bytes: input.bytes },
+        durationMs: Math.max(0, Date.now() - start),
+        ok,
+        usage: null,
         failoverUsed: false
       });
     } catch {
@@ -2136,7 +2184,7 @@ function buildSpeechRequest(config, text) {
   const deep = isDeepSeekMediaEndpoint(config.baseUrl, config.speechProtocol);
   const format = deep ? "wav" : config.format ?? "mp3";
   const voice = deep ? config.voice === "tide" ? "tide" : "stella" : config.voice || "alloy";
-  const model = deep ? "deepseek-tts" : config.model || "tts-1";
+  const model = speechModel(config.model, deep, "tts");
   const url = appendApiPath(config.baseUrl, deep ? "v1/tools/tts" : "v1/audio/speech", config.exactBaseUrl);
   const body = deep ? { text: text.trim(), voice_id: voice, format: "wav", filter_markdown: true } : { model, input: text.trim(), voice, response_format: format };
   return { url, body, format, model, voice };
@@ -2146,7 +2194,7 @@ function buildTranscriptionRequest(config, audio, fileName, language) {
   const form = new FormData();
   form.append("file", audio, fileName);
   if (!deep) {
-    form.append("model", config.model || "whisper-1");
+    form.append("model", speechModel(config.model, deep, "stt"));
     if (language) form.append("language", language);
   }
   return { url: appendApiPath(config.baseUrl, deep ? "v1/tools/asr" : "v1/audio/transcriptions", config.exactBaseUrl), form };
@@ -2211,6 +2259,7 @@ export {
   detectPresetIdFromBaseUrl,
   detectProvider,
   detectProviderFromBaseUrl,
+  detectServiceVendor,
   extractGeminiUsage,
   extractJsonString,
   extractOpenAICacheTokens,
@@ -2238,6 +2287,7 @@ export {
   testConnection,
   thinkingCapabilityKey,
   toOpenAITool,
+  trackSpeechUsage,
   validateConnectionTestInput,
   validateModelFetchInput
 };

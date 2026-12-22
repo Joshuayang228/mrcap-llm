@@ -136,7 +136,10 @@ interface LLMRetryPolicy {
     /** 单次退避等待上限毫秒，默认 10_000 */
     maxDelayMs?: number;
 }
+type ServiceVendor = 'DeepSeek' | 'OpenAI' | 'Google' | 'Anthropic' | 'custom';
 interface LLMUsageReport {
+    /** 最终请求的服务商，provider 仍表示协议。 */
+    vendor?: ServiceVendor;
     caller?: string;
     provider: ResolvedLLMProvider;
     model: string;
@@ -274,6 +277,8 @@ declare const QUICK_PROVIDER_ENTRIES: ProviderPreset[];
 declare function detectPresetIdFromBaseUrl(baseUrl: string): string;
 declare function findProviderPreset(providerId: string): ProviderPreset | undefined;
 
+/** 只认官方主机。代理路径和模型名无法证明上游归属，账本也不应暴露地址。 */
+declare function detectServiceVendor(baseUrl: string): ServiceVendor;
 declare const PROVIDER_DETECTION_RULES: ReadonlyArray<{
     pattern: RegExp;
     provider: ResolvedLLMProvider;
@@ -587,6 +592,33 @@ declare function chatBuffered(options: {
     onUsage?: (report: LLMUsageReport) => void | Promise<void>;
 }): Promise<string>;
 type SpeechProtocol = 'auto' | 'deepseek' | 'openai';
+type SpeechUsageReport = Pick<LLMUsageReport, 'caller' | 'durationMs' | 'ok'> & {
+    vendor: ReturnType<typeof detectServiceVendor>;
+    provider: Exclude<SpeechProtocol, 'auto'>;
+    model: string;
+    media: {
+        kind: 'tts';
+        characters: number;
+    } | {
+        kind: 'stt';
+        bytes: number;
+    };
+    usage: null;
+    failoverUsed: false;
+};
+type UsageReport = LLMUsageReport | SpeechUsageReport;
+interface SpeechUsageOptions {
+    caller?: string;
+    onUsage?: (report: SpeechUsageReport) => void | Promise<void>;
+}
+/** 原生桥可在缓存未命中后包裹一次实际请求。只回传计量字段，观察者失败不改变结果。 */
+declare function trackSpeechUsage<T>(config: SpeechEndpoint, input: {
+    kind: 'tts';
+    text: string;
+} | {
+    kind: 'stt';
+    bytes: number;
+}, options: SpeechUsageOptions, request: () => Promise<T>): Promise<T>;
 interface SpeechEndpoint {
     speechProtocol?: SpeechProtocol;
     baseUrl: string;
@@ -630,4 +662,4 @@ declare function buildTranscriptionRequest(config: SpeechEndpoint, audio: Blob, 
 /** 流式 WAV 长度占位在落盘前修正。只改副本，支持子视图与带奇数字节填充的扩展块。 */
 declare function patchStreamingWavBytes(bytes: Uint8Array): Uint8Array;
 
-export { type BuiltProviderRequest, CONNECTION_TEST_MESSAGES, CONNECTION_TEST_TIMEOUT_MS, type ChatCompleteOptions, type ChatImageAttachment, type ChatJsonOptions, type ChatMessage, DEFAULT_MAX_CONTEXT_TOKENS, type FallbackModelConfig, type LLMConfig, type LLMConnectionTestInput, type LLMConnectionTestResult, LLMError, type LLMErrorCode, type LLMModelFetchInput, type LLMModelFetchReason, type LLMModelFetchResult, type LLMProvider, type LLMRetryPolicy, type LLMStreamEvent, type LLMThinkingOption, type LLMUsage, type LLMUsageReport, MAX_RETRY_AFTER_MS, MIN_EFFECTIVE_CONTEXT_TOKENS, MODEL_CONTEXT_WINDOWS, MODEL_FETCH_MESSAGES, MODEL_FETCH_TIMEOUT_MS, type ModelCapability, OUTPUT_RESERVE_TOKENS, PROVIDER_DETECTION_RULES, PROVIDER_PRESETS, PROVIDER_PRESET_GROUPS, PROVIDER_PRESET_GROUP_ORDER, type ProviderPreset, type ProviderPresetGroup, QUICK_PROVIDER_ENTRIES, type ResolvedLLMProvider, type ResponseFormat, SEQUENTIAL_FAILOVER_POLICY, STREAM_CONNECT_TIMEOUT_MS, STREAM_IDLE_TIMEOUT_MS, type SafeParseSchema, type SpeechEndpoint, type SpeechProtocol, type StreamChatOptions, type StreamChatResult, THINKING_DISABLE_BASE_URL_PATTERNS, THINKING_DISABLE_MODEL_MARKERS, type ThinkingBlock, type ThinkingCapabilityEntry, type ThinkingDisableSupport, type ToolCall, type ToolDefinition, type ToolResult, VISION_RELATED_ERROR_MARKERS, allowsKeylessConnection, appendApiPath, appendExamplesToDescription, buildAnthropicRequest, buildFallbackConfig, buildGeminiRequest, buildOpenAICompatibleMessages, buildOpenAIRequest, buildSpeechRequest, buildToolResultMessages, buildTranscriptionRequest, chatBuffered, chatComplete, chatJson, classifyLLMError, clearStreamOptionsDenyCache, clearVisionDenyCache, createHttpLLMError, detectPresetIdFromBaseUrl, detectProvider, detectProviderFromBaseUrl, extractGeminiUsage, extractJsonString, extractOpenAICacheTokens, findProviderPreset, getEffectiveContextWindow, hasImages, hasLLMAuthentication, isAbortError, isContextLengthError, isDeepSeekMediaEndpoint, isRetryableLLMError, isVisionDenied, isVisionRelatedError, listModels, markVisionDenied, maskSecret, normalizeBaseUrl, parseRemoteModelCapabilities, parseRemoteModelList, parseRetryAfterMs, patchStreamingWavBytes, prefersThinkingDisabledByHeuristic, sameConnectionEndpoint, streamChat, testConnection, thinkingCapabilityKey, toOpenAITool, validateConnectionTestInput, validateModelFetchInput };
+export { type BuiltProviderRequest, CONNECTION_TEST_MESSAGES, CONNECTION_TEST_TIMEOUT_MS, type ChatCompleteOptions, type ChatImageAttachment, type ChatJsonOptions, type ChatMessage, DEFAULT_MAX_CONTEXT_TOKENS, type FallbackModelConfig, type LLMConfig, type LLMConnectionTestInput, type LLMConnectionTestResult, LLMError, type LLMErrorCode, type LLMModelFetchInput, type LLMModelFetchReason, type LLMModelFetchResult, type LLMProvider, type LLMRetryPolicy, type LLMStreamEvent, type LLMThinkingOption, type LLMUsage, type LLMUsageReport, MAX_RETRY_AFTER_MS, MIN_EFFECTIVE_CONTEXT_TOKENS, MODEL_CONTEXT_WINDOWS, MODEL_FETCH_MESSAGES, MODEL_FETCH_TIMEOUT_MS, type ModelCapability, OUTPUT_RESERVE_TOKENS, PROVIDER_DETECTION_RULES, PROVIDER_PRESETS, PROVIDER_PRESET_GROUPS, PROVIDER_PRESET_GROUP_ORDER, type ProviderPreset, type ProviderPresetGroup, QUICK_PROVIDER_ENTRIES, type ResolvedLLMProvider, type ResponseFormat, SEQUENTIAL_FAILOVER_POLICY, STREAM_CONNECT_TIMEOUT_MS, STREAM_IDLE_TIMEOUT_MS, type SafeParseSchema, type ServiceVendor, type SpeechEndpoint, type SpeechProtocol, type SpeechUsageOptions, type SpeechUsageReport, type StreamChatOptions, type StreamChatResult, THINKING_DISABLE_BASE_URL_PATTERNS, THINKING_DISABLE_MODEL_MARKERS, type ThinkingBlock, type ThinkingCapabilityEntry, type ThinkingDisableSupport, type ToolCall, type ToolDefinition, type ToolResult, type UsageReport, VISION_RELATED_ERROR_MARKERS, allowsKeylessConnection, appendApiPath, appendExamplesToDescription, buildAnthropicRequest, buildFallbackConfig, buildGeminiRequest, buildOpenAICompatibleMessages, buildOpenAIRequest, buildSpeechRequest, buildToolResultMessages, buildTranscriptionRequest, chatBuffered, chatComplete, chatJson, classifyLLMError, clearStreamOptionsDenyCache, clearVisionDenyCache, createHttpLLMError, detectPresetIdFromBaseUrl, detectProvider, detectProviderFromBaseUrl, detectServiceVendor, extractGeminiUsage, extractJsonString, extractOpenAICacheTokens, findProviderPreset, getEffectiveContextWindow, hasImages, hasLLMAuthentication, isAbortError, isContextLengthError, isDeepSeekMediaEndpoint, isRetryableLLMError, isVisionDenied, isVisionRelatedError, listModels, markVisionDenied, maskSecret, normalizeBaseUrl, parseRemoteModelCapabilities, parseRemoteModelList, parseRetryAfterMs, patchStreamingWavBytes, prefersThinkingDisabledByHeuristic, sameConnectionEndpoint, streamChat, testConnection, thinkingCapabilityKey, toOpenAITool, trackSpeechUsage, validateConnectionTestInput, validateModelFetchInput };

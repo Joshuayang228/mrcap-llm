@@ -4,6 +4,8 @@
 
 ## 1. 30 秒接入
 
+文本与语音共用 UsageReport 观察者。调用 media 下的 synthesizeSpeech 和 transcribeAudio 时将 caller 与 onUsage 放入第二个参数。原生自定义传输仅在缓存未命中后用 trackSpeechUsage 包裹一次，不叠加两种记录方式。vendor 标记最终服务商，provider 标记协议。语音的 usage 为 null，media 记录字符数或字节数，禁止折算成 Token。
+
 ```json
 {
   "dependencies": {
